@@ -22,7 +22,7 @@ The database is `$HOME/.local/share/workboard/workboard.sqlite3` by default. `--
 
 Options: `--port` changes the loopback port (default 4510), `--jira-site` (or `WORKBOARD_JIRA_SITE`) sets your HTTPS Jira origin, such as `https://example.atlassian.net` (it has no default), `--jira-review` (or `WORKBOARD_JIRA_REVIEW`) names the jira-review program (default `jira-review` on `PATH`), and `--jira-profile` (or `WORKBOARD_JIRA_PROFILE`) names the jira-review profile to read Jira with. Bind remains `127.0.0.1`; both `localhost` and `127.0.0.1` work in the browser. Each mutation must send an Origin matching its own Host, and other hosts are rejected. Use a different port if 4510 is occupied.
 
-The sidebar mark and favicon share `spa/public/workboard.svg`. `bun run --cwd spa icons` regenerates 16px/32px PNGs, a two-size `.ico`, and a 180px Apple touch icon from it. The SPA build runs this generator automatically; rebuild and reinstall the Rust executable after changing the SVG because assets are embedded.
+The favicon is `spa/public/workboard.svg`: three board columns of cards on Tracon's dark ground, one card in the accent blue. `bun run --cwd spa icons` regenerates 16px/32px PNGs, a two-size `.ico`, and a 180px Apple touch icon from it. The SPA build runs this generator automatically; rebuild and reinstall the Rust executable after changing the SVG because assets are embedded. Tracon's navigation shows a separate glyph, `spa/public/plugin-icon.svg` (see below).
 
 ## As a Tracon plugin
 
@@ -32,7 +32,7 @@ Workboard also ships as a [Tracon](https://github.com/cosmicspork/tracon) plugin
 tracon plugin add cosmicspork/workboard
 ```
 
-The board then appears in Tracon's **Plugins** section, one instance per channel. The node starts `workboard serve --socket <path> --data <dir> --node-socket <path>`, serves the SPA from the release archive's `ui/` itself, and forwards the SPA's API requests to Workboard as the operator, each carrying a context the node signs. Workboard answers only those requests on `/api` (any other is refused with 401), and offers the board's operations as tools (see [Agent tools](#agent-tools)).
+The board then appears in Tracon's **Plugins** section, one instance per channel. Its navigation icon is `[ui] icon` in `tracon-plugin.toml`, `ui/plugin-icon.svg`: the same cards as a mid-grey line glyph, fixed rather than themed because the node shows it with `<img>`. The node starts `workboard serve --socket <path> --data <dir> --node-socket <path>`, serves the SPA from the release archive's `ui/` itself, and forwards the SPA's API requests to Workboard as the operator, each carrying a context the node signs. Workboard answers only those requests on `/api` (any other is refused with 401), and offers the board's operations as tools (see [Agent tools](#agent-tools)).
 
 Configure an instance in `<data>/plugin.toml`; the node gives plugins no other way:
 

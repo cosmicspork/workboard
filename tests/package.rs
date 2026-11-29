@@ -64,9 +64,10 @@ fn the_manifest_is_contract_1_with_a_ui_and_versioned_with_the_crate() {
     let ui = m["ui"].as_table().unwrap();
     let mut ui_keys: Vec<&str> = ui.keys().map(String::as_str).collect();
     ui_keys.sort();
-    assert_eq!(ui_keys, ["entry", "title"]);
+    assert_eq!(ui_keys, ["entry", "icon", "title"]);
     assert_eq!(ui["entry"].as_str(), Some("ui/index.html"));
     assert_eq!(ui["title"].as_str(), Some("Workboard"));
+    assert_eq!(ui["icon"].as_str(), Some("ui/plugin-icon.svg"));
 }
 
 /// Every `src="..."` and `href="..."` in `html`.
@@ -104,6 +105,8 @@ async fn the_packaged_layout_starts_from_exec_and_its_ui_is_relative() {
         !html.contains("<script>"),
         "no inline scripts under the CSP"
     );
+    let icon = root.join(m["ui"]["icon"].as_str().unwrap());
+    assert!(icon.is_file(), "{} is not in ui/", icon.display());
     let refs = references(&html);
     assert!(refs.iter().any(|r| r.contains("assets/")), "{refs:?}");
     for r in &refs {
