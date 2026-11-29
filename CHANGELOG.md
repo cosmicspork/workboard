@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/cosmicspork/workboard/compare/v0.5.0...v0.6.0) (2026-11-29)
+
+
+### Features
+
+* Tracon navigation icon, new favicon and @tracon/ui 0.65 fonts ([#16](https://github.com/cosmicspork/workboard/issues/16)) ([faab258](https://github.com/cosmicspork/workboard/commit/faab258ba6e783f6ea245121e886cfb745348343))
+
 ## [0.5.0](https://github.com/cosmicspork/workboard/compare/v0.4.0...v0.5.0) (2026-11-24)
 
 
