@@ -12,6 +12,10 @@ node_methods = ["tools/call"]
 [ui]
 entry = "ui/index.html"
 title = "Workboard"
+# Tracon's navigation icon: a fixed mid-grey line glyph, since the node shows
+# it with <img> and it cannot follow the theme. Without it the node would take
+# the page's favicon (workboard.svg).
+icon = "ui/plugin-icon.svg"
 
 # The tools are the HTTP API's operations, one per route (src/ops.rs), so an
 # agent can do what the page does, as itself. Reads answer directly. Every
