@@ -10,6 +10,11 @@
 //!   `work/list { origin: "self" }`, and every other linked item with
 //!   `work/show`, and replaces each task's snapshot.
 //!
+//! - In plugin mode a background task follows `events/subscribe` for the
+//!   items Workboard created ([`follow`]), so a badge moves within seconds;
+//!   its cursor is kept in the database, so a restart carries on without a
+//!   gap. While it is live, a refresh reads only the items linked by id.
+//!
 //! Nothing here writes to a Tracon item after creating it, and nothing
 //! changes a task's own fields: a task's state is never moved automatically.
 
@@ -85,6 +90,8 @@ impl Node {
         };
         let client = reqwest::Client::builder()
             .unix_socket(self.socket.clone())
+            // events/subscribe waits up to 45 s.
+            .timeout(std::time::Duration::from_secs(90))
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| unreachable())?;
@@ -161,6 +168,9 @@ fn node_error(method: &str, e: &Value) -> TraconError {
                 "This Tracon node does not answer Workboard's {method}: {message}. Update Tracon, then restart Workboard in Tracon."
             ),
         ),
+        Some(-32602) if e["data"]["reason"] == "cursor_expired" => {
+            fail("tracon_cursor_expired", message)
+        }
         Some(-32602) if message.contains("no work item") => {
             fail("tracon_not_found", format!("Tracon has {message}"))
         }
@@ -325,7 +335,19 @@ pub async fn start(store: Arc<Store>, node: &Node, input: TraconStart) -> Result
         .to_string();
     let snapshot = Snapshot::from_item(&item, None);
     blocking(move || {
-        let task = store.link_tracon(&task.id, &work_id, true, &snapshot, &now())?;
+        let task = match store.link_tracon(&task.id, &work_id, true, &snapshot, &now()) {
+            Ok(task) => task,
+            // The event follower saw the new item first and linked it by
+            // its origin_ref.
+            Err(StoreError::Invalid(m)) => {
+                let linked = store.task(&task.id)?;
+                if linked.tracon.as_ref().map(|t| t.work_id.as_str()) != Some(work_id.as_str()) {
+                    return Err(StoreError::Invalid(m).into());
+                }
+                linked
+            }
+            Err(e) => return Err(e.into()),
+        };
         if input.save_to_project
             && let Some(project) = project.filter(|p| p.repo_remote.is_none())
         {
@@ -362,7 +384,14 @@ pub async fn link(store: Arc<Store>, node: &Node, input: TraconLinkInput) -> Res
 /// with `work/show`. An item Tracon no longer has is marked deleted, and its
 /// link kept. The outcome is recorded on the board.
 pub async fn refresh(store: Arc<Store>, node: &Node) -> Result<usize, TraconError> {
-    let outcome = refresh_links(&store, node).await;
+    let live = {
+        let store = store.clone();
+        tokio::task::spawn_blocking(move || store.following_live())
+            .await
+            .unwrap_or(false)
+    };
+    // Events bring the items this plugin created while following is live.
+    let outcome = refresh_links(&store, node, !live).await;
     let at = now();
     let recorded = {
         let store = store.clone();
@@ -391,14 +420,21 @@ fn local(e: impl std::fmt::Display) -> TraconError {
     fail("tracon_failed", format!("Workboard's data: {e}"))
 }
 
-async fn refresh_links(store: &Arc<Store>, node: &Node) -> Result<usize, TraconError> {
-    let links = {
+async fn refresh_links(
+    store: &Arc<Store>,
+    node: &Node,
+    created_too: bool,
+) -> Result<usize, TraconError> {
+    let mut links = {
         let store = store.clone();
         tokio::task::spawn_blocking(move || store.tracon_links())
             .await
             .map_err(local)?
             .map_err(local)?
     };
+    if !created_too {
+        links.retain(|(_, _, created)| !created);
+    }
     if links.is_empty() {
         return Ok(0);
     }
@@ -455,4 +491,155 @@ async fn current_snapshot(store: &Arc<Store>, work_id: &str) -> Result<Snapshot,
         .await
         .map_err(local)?
         .map_err(local)
+}
+
+/// How long a call that returned nothing new waits before the next, when
+/// the node answered sooner than it said it would wait.
+const QUIET_PAUSE: std::time::Duration = std::time::Duration::from_secs(1);
+/// The longest wait between retries after a failure.
+const MAX_BACKOFF: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long to wait before asking again a node that refused the method.
+const REFUSED_PAUSE: std::time::Duration = std::time::Duration::from_secs(600);
+
+async fn store_job<T: Send + 'static>(
+    store: &Arc<Store>,
+    job: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+) -> Result<T, TraconError> {
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || job(&store))
+        .await
+        .map_err(local)?
+        .map_err(local)
+}
+
+/// Follow `events/subscribe` for the items this plugin created, for as long
+/// as the process runs. Transport errors back off from 1 s, doubling to
+/// 60 s; a node that refuses the method leaves the board on refreshes and
+/// is asked again every ten minutes. Each state is on the board.
+pub async fn follow(store: Arc<Store>, node: Node) {
+    let mut backoff = std::time::Duration::from_secs(1);
+    loop {
+        let err = match follow_once(&store, &node, &mut backoff).await {
+            Ok(()) => continue,
+            Err(err) => err,
+        };
+        eprintln!(
+            "workboard: following Tracon's events stopped ({}): {}",
+            err.code, err.message
+        );
+        let refused = ["tracon_unsupported", "tracon_refused"].contains(&err.code);
+        let state = if refused { "unsupported" } else { "retrying" };
+        let message = err.message.clone();
+        let _ = store_job(&store, move |s| s.set_following(state, Some(&message))).await;
+        if refused {
+            tokio::time::sleep(REFUSED_PAUSE).await;
+        } else {
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(MAX_BACKOFF);
+        }
+    }
+}
+
+async fn subscribe(
+    node: &Node,
+    cursor: Option<&str>,
+    wait_secs: u64,
+) -> Result<Value, TraconError> {
+    node.call(
+        "events/subscribe",
+        json!({ "topics": ["work"], "cursor": cursor, "wait_secs": wait_secs }),
+    )
+    .await
+}
+
+/// One run: resync when there is no cursor, then follow until something
+/// fails. Returns `Ok` to start over (an expired cursor).
+async fn follow_once(
+    store: &Arc<Store>,
+    node: &Node,
+    backoff: &mut std::time::Duration,
+) -> Result<(), TraconError> {
+    let mut cursor = store_job(store, |s| s.events_cursor()).await?;
+    if cursor.is_none() {
+        // Take a cursor first, then resync: a change in between arrives as
+        // an event rather than falling in the gap.
+        let first = subscribe(node, None, 0).await?;
+        let from = first["cursor"].as_str().map(str::to_owned).ok_or_else(|| {
+            fail(
+                "tracon_invalid_response",
+                "Tracon's events/subscribe gave no cursor.",
+            )
+        })?;
+        refresh_links(store, node, true).await?;
+        let saved = from.clone();
+        store_job(store, move |s| s.set_events_cursor(Some(&saved))).await?;
+        cursor = Some(from);
+    }
+    store_job(store, |s| s.set_following("live", None)).await?;
+    loop {
+        let asked = std::time::Instant::now();
+        let answer = match subscribe(node, cursor.as_deref(), 45).await {
+            Ok(answer) => answer,
+            Err(e) if e.code == "tracon_cursor_expired" => {
+                eprintln!("workboard: Tracon's event cursor expired; resyncing");
+                store_job(store, |s| s.set_events_cursor(None)).await?;
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        *backoff = std::time::Duration::from_secs(1);
+        let events = answer["events"].as_array().cloned().unwrap_or_default();
+        for event in &events {
+            apply_event(store, event).await?;
+        }
+        if let Some(next) = answer["cursor"].as_str().map(str::to_owned)
+            && cursor.as_deref() != Some(next.as_str())
+        {
+            let saved = next.clone();
+            store_job(store, move |s| s.set_events_cursor(Some(&saved))).await?;
+            cursor = Some(next);
+        }
+        if events.is_empty() && asked.elapsed() < QUIET_PAUSE {
+            tokio::time::sleep(QUIET_PAUSE).await;
+        }
+    }
+}
+
+/// One event: replace the linked task's snapshot. A deleted item keeps its
+/// link, marked deleted. An item whose `origin.ref` names a task that has no
+/// item yet (a start stopped between creating and linking) is linked to it.
+async fn apply_event(store: &Arc<Store>, event: &Value) -> Result<(), TraconError> {
+    let Some(work_id) = event["id"].as_str().map(str::to_owned) else {
+        return Ok(());
+    };
+    let at = now();
+    if event["kind"] == "deleted" || event["item"].is_null() {
+        return store_job(store, move |s| {
+            if let Some(_task) = s.task_of_work(&work_id)? {
+                let last = s.snapshot_of(&work_id)?;
+                s.update_snapshot(&work_id, &last.deleted(), &at)?;
+            }
+            Ok(())
+        })
+        .await;
+    }
+    let item = event["item"].clone();
+    let snapshot = Snapshot::from_item(&item, None);
+    let origin_ref = item["origin"]["ref"].as_str().map(str::to_owned);
+    store_job(store, move |s| {
+        if s.update_snapshot(&work_id, &snapshot, &at)? {
+            return Ok(());
+        }
+        if let Some(task_id) = origin_ref
+            && let Ok(task) = s.task(&task_id)
+            && task.tracon.is_none()
+        {
+            match s.link_tracon(&task_id, &work_id, true, &snapshot, &at) {
+                Ok(_) | Err(StoreError::Invalid(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    })
+    .await
 }

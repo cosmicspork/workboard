@@ -321,6 +321,19 @@ async fn refresh_tracon(
     Ok(Json(board.tracon))
 }
 
+/// A counter of changes to linked Tracon items, and how following goes:
+/// the page polls it and reloads the board when the counter moves.
+async fn tracon_changes(State(app): State<App>) -> ApiResult<Value> {
+    let store = app.store.clone();
+    let following = blocking(move || store.tracon_sync().map(|t| t.following))
+        .await?
+        .map_err(|_| internal())?;
+    Ok(Json(json!({
+        "version": app.store.tracon_changes(),
+        "following": following,
+    })))
+}
+
 async fn asset(uri: Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
     let path = if path.is_empty() { "index.html" } else { path };
@@ -446,6 +459,7 @@ pub(crate) fn api() -> Router<App> {
     router
         .route("/api/jira/refresh", post(refresh))
         .route("/api/tracon/refresh", post(refresh_tracon))
+        .route("/api/tracon/changes", get(tracon_changes))
 }
 
 /// The standalone server: the API and the embedded SPA, behind the loopback

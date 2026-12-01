@@ -175,7 +175,11 @@ async fn refresh_calls_jira_review_through_the_node_socket() {
     let (status, sync) = plugin.api("POST", "/api/jira/refresh", "{}").await;
     assert_eq!(status, 200, "{sync}");
     assert_eq!(sync["issue_count"], 2);
-    let requests = seen.requests();
+    let requests: Vec<_> = seen
+        .requests()
+        .into_iter()
+        .filter(|(_, r)| r["method"] == "tools/call")
+        .collect();
     assert_eq!(requests.len(), 2);
     for (bearer, request) in &requests {
         // The token the node started the plugin with.
@@ -202,6 +206,9 @@ async fn refresh_passes_the_configured_profile() {
     let (status, sync) = plugin.api("POST", "/api/jira/refresh", "{}").await;
     assert_eq!(status, 200, "{sync}");
     for (_, request) in seen.requests() {
+        if request["method"] != "tools/call" {
+            continue;
+        }
         assert_eq!(request["params"]["arguments"]["profile"], "client-x");
     }
 }
@@ -312,9 +319,22 @@ const REPO: &str = "git@github.com:org/feeds.git";
 /// A plugin on a fake Tracon node, with ABC-2 imported from Jira and a
 /// project "Feeds" (repository `REPO`) chosen for it.
 async fn on_tracon(dir: &std::path::Path) -> (Plugin, support::NodeSeen, support::Items, Value) {
+    // A node without events/subscribe: linked items follow by refresh.
+    let feed = support::Feed::default();
+    feed.refuse
+        .store(true, std::sync::atomic::Ordering::Release);
+    on_tracon_with(dir, feed).await
+}
+
+/// As [`on_tracon`], with `feed` behind the node's `events/subscribe`.
+async fn on_tracon_with(
+    dir: &std::path::Path,
+    feed: support::Feed,
+) -> (Plugin, support::NodeSeen, support::Items, Value) {
     let node_socket = dir.join("node.sock");
     let items = support::Items::default();
-    let seen = support::fake_node(&node_socket, support::fake_tracon(items.clone())).await;
+    let seen =
+        support::fake_node(&node_socket, support::fake_tracon_with(items.clone(), feed)).await;
     let plugin = Plugin::start_with_node(dir, Some(JIRA), &node_socket).await;
     let (status, _) = plugin.api("POST", "/api/jira/refresh", "{}").await;
     assert_eq!(status, 200);
@@ -613,4 +633,141 @@ async fn without_a_node_socket_the_tracon_routes_say_so() {
         .await;
     assert_eq!(status, 409, "{answer}");
     assert_eq!(answer["error"], "tracon_needs_plugin_mode");
+}
+
+/// Poll `GET target` until `check` holds on the answer, for up to 10 s.
+async fn eventually(plugin: &Plugin, target: &str, check: impl Fn(&Value) -> bool) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (_, answer) = plugin.api("GET", target, "").await;
+        if check(&answer) {
+            return answer;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{target} never matched: {answer}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+fn change(items: &support::Items, feed: &support::Feed, work_id: &str, edit: impl Fn(&mut Value)) {
+    let mut items = items.lock().unwrap();
+    let item = items.get_mut(work_id).unwrap();
+    edit(item);
+    feed.push("updated", work_id, Some(item));
+}
+
+async fn live(plugin: &Plugin) {
+    eventually(plugin, "/api/board", |b| b["tracon"]["following"] == "live").await;
+}
+
+#[tokio::test]
+async fn linked_items_follow_events_live_and_resume_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = support::Feed::default();
+    let (plugin, seen, items, task) = on_tracon_with(dir.path(), feed.clone()).await;
+    live(&plugin).await;
+    let id = task["id"].as_str().unwrap().to_string();
+    let (_, started) = plugin
+        .api("POST", &format!("/api/tasks/{id}/tracon/start"), "{}")
+        .await;
+    let work_id = started["tracon"]["work_id"].as_str().unwrap().to_string();
+    let (_, before) = plugin.api("GET", "/api/tracon/changes", "").await;
+    assert_eq!(before["following"], "live");
+    let lists = calls(&seen, "work/list").len();
+
+    // A session claims it: the badge moves with no refresh.
+    change(&items, &feed, &work_id, |i| {
+        i["state"] = json!("in_session");
+        i["holder"] = json!("s-1");
+        i["sessions"] = json!([{ "id": "s-1", "phase": "plan" }]);
+    });
+    let target = format!("/api/tasks/{id}");
+    eventually(&plugin, &target, |t| t["tracon"]["stage"] == "planning").await;
+    let (_, after) = plugin.api("GET", "/api/tracon/changes", "").await;
+    assert!(
+        after["version"].as_u64() > before["version"].as_u64(),
+        "{before} {after}"
+    );
+    // Created items come by event, not work/list.
+    let (status, _) = plugin.api("POST", "/api/tracon/refresh", "{}").await;
+    assert_eq!(status, 200);
+    assert_eq!(calls(&seen, "work/list").len(), lists);
+
+    // Stopped mid-stream: what happens meanwhile arrives after the restart.
+    let mut plugin = plugin;
+    plugin.child.kill().await.unwrap();
+    let subscribed = calls(&seen, "events/subscribe").len();
+    change(&items, &feed, &work_id, |i| {
+        i["change"] = json!({ "url": "https://github.com/org/feeds/pull/7", "state": "published" });
+    });
+    change(&items, &feed, &work_id, |i| {
+        i["state"] = json!("closed");
+        i["holder"] = Value::Null;
+        i["change"]["state"] = json!("merged");
+    });
+    let node_socket = dir.path().join("node.sock");
+    let plugin = Plugin::start_with_node(dir.path(), Some(JIRA), &node_socket).await;
+    eventually(&plugin, &target, |t| t["tracon"]["stage"] == "merged").await;
+    let resumed = &calls(&seen, "events/subscribe")[subscribed];
+    assert!(
+        resumed["cursor"].is_string(),
+        "resumed from its cursor: {resumed}"
+    );
+
+    // Deleted in Tracon: the link stays, marked so.
+    items.lock().unwrap().remove(&work_id);
+    feed.push("deleted", &work_id, None);
+    let task = eventually(&plugin, &target, |t| t["tracon"]["stage"] == "deleted").await;
+    assert_eq!(task["tracon"]["work_id"], work_id.as_str());
+    assert_eq!(task["state"], "inbox", "task state is never changed");
+}
+
+#[tokio::test]
+async fn an_expired_cursor_resyncs_and_carries_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let feed = support::Feed::default();
+    let (plugin, seen, items, task) = on_tracon_with(dir.path(), feed.clone()).await;
+    live(&plugin).await;
+    let id = task["id"].as_str().unwrap().to_string();
+    let (_, started) = plugin
+        .api("POST", &format!("/api/tasks/{id}/tracon/start"), "{}")
+        .await;
+    let work_id = started["tracon"]["work_id"].as_str().unwrap().to_string();
+    let lists = calls(&seen, "work/list").len();
+
+    // The node forgets the cursor, and the item moves meanwhile.
+    *feed.expire.lock().unwrap() = Some(feed.cursor());
+    items.lock().unwrap().get_mut(&work_id).unwrap()["change"] =
+        json!({ "url": "https://github.com/org/feeds/pull/8", "state": "published" });
+    let target = format!("/api/tasks/{id}");
+    // The resync's work/list brings it, then events carry on.
+    eventually(&plugin, &target, |t| t["tracon"]["stage"] == "published").await;
+    assert!(calls(&seen, "work/list").len() > lists);
+    *feed.expire.lock().unwrap() = None;
+    live(&plugin).await;
+    change(&items, &feed, &work_id, |i| {
+        i["change"]["state"] = json!("merged")
+    });
+    eventually(&plugin, &target, |t| t["tracon"]["stage"] == "merged").await;
+}
+
+#[tokio::test]
+async fn a_node_without_events_falls_back_to_refreshes_and_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plugin, _seen, _items, _task) = on_tracon(dir.path()).await;
+    let board = eventually(&plugin, "/api/board", |b| {
+        b["tracon"]["following"] == "unsupported"
+    })
+    .await;
+    assert!(
+        board["tracon"]["follow_error"]
+            .as_str()
+            .unwrap()
+            .contains("events/subscribe"),
+        "{board}"
+    );
+    let (_, changes) = plugin.api("GET", "/api/tracon/changes", "").await;
+    assert_eq!(changes["following"], "unsupported");
 }

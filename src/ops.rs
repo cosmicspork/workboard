@@ -168,6 +168,12 @@ pub const HTTP_ONLY: &[(&str, &str, &str)] = &[
          `work/list` and `work/show`, and changes only the board's copy of them. An agent reads \
          the items with Tracon's own work tools instead, under its own policy.",
     ),
+    (
+        "GET",
+        "/api/tracon/changes",
+        "How an open page hears that a linked item changed: a counter it polls, and how following \
+         Tracon's events goes. It carries no board data; an agent reads `board` or `task`.",
+    ),
 ];
 
 /// Tools that are deliberately not HTTP routes, each with why.

@@ -345,6 +345,10 @@ pub fn page_answer(id: &Value, page: &Value) -> Value {
 /// Two pages joined by the cursor `next-page`.
 pub fn two_pages() -> NodeReply {
     std::sync::Arc::new(|request: &Value| {
+        // An older node: no events/subscribe.
+        if request["method"] != "tools/call" {
+            return rpc_error(&request["id"], -32601, "no such method");
+        }
         let cursor = request["params"]["arguments"]["cursor"].as_str();
         let body = match cursor {
             None => page(vec![issue("1", "ABC-2", "new")], Some("next-page")),
@@ -401,6 +405,35 @@ pub fn rpc_error(id: &Value, code: i64, message: &str) -> (u16, Value) {
 /// `issue`, and `work/create`, `work/show` and `work/list` over `items`, as
 /// the node renders items. Created items are `workboard`'s.
 pub fn fake_tracon(items: Items) -> NodeReply {
+    fake_tracon_with(items, Feed::default())
+}
+
+/// A fake node's `events/subscribe` feed: each event's cursor is
+/// `n.<its position>`. `expire` makes that cursor expired; `refuse` answers
+/// the method as an older node does.
+#[derive(Clone, Default)]
+pub struct Feed {
+    pub events: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
+    pub expire: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    pub refuse: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Feed {
+    pub fn push(&self, kind: &str, id: &str, item: Option<&Value>) {
+        self.events
+            .lock()
+            .unwrap()
+            .push(json!({ "topic": "work", "kind": kind, "id": id, "item": item.cloned() }));
+    }
+
+    pub fn cursor(&self) -> String {
+        format!("n.{}", self.events.lock().unwrap().len())
+    }
+}
+
+/// [`fake_tracon`] with `feed` behind `events/subscribe`; a create adds a
+/// `created` event to it.
+pub fn fake_tracon_with(items: Items, feed: Feed) -> NodeReply {
     std::sync::Arc::new(move |request: &Value| {
         let id = &request["id"];
         let params = &request["params"];
@@ -431,7 +464,8 @@ pub fn fake_tracon(items: Items) -> NodeReply {
                     "origin": { "plugin": "workboard", "ref": params["origin_ref"] },
                     "body": params["body"], "sessions": [],
                 });
-                items.insert(work_id, item.clone());
+                items.insert(work_id.clone(), item.clone());
+                feed.push("created", &work_id, Some(&item));
                 ok(item)
             }
             "work/show" => {
@@ -462,6 +496,34 @@ pub fn fake_tracon(items: Items) -> NodeReply {
                     })
                     .collect();
                 ok(json!({ "items": listed, "total": listed.len(), "priority_levels": [] }))
+            }
+            "events/subscribe" => {
+                if feed.refuse.load(std::sync::atomic::Ordering::Acquire) {
+                    return rpc_error(
+                        id,
+                        -32601,
+                        "events/subscribe is not in workboard's node_methods",
+                    );
+                }
+                assert_eq!(params["topics"], json!(["work"]));
+                let events = feed.events.lock().unwrap();
+                let after = match params["cursor"].as_str() {
+                    None => events.len(),
+                    Some(c) if feed.expire.lock().unwrap().as_deref() == Some(c) => {
+                        return (
+                            200,
+                            json!({ "jsonrpc": "2.0", "id": id, "error": {
+                            "code": -32602, "data": { "reason": "cursor_expired" },
+                            "message": "events/subscribe: the node no longer has that cursor" } }),
+                        );
+                    }
+                    Some(c) => c.strip_prefix("n.").unwrap().parse().unwrap(),
+                };
+                let fresh: Vec<Value> = events[after.min(events.len())..].to_vec();
+                ok(
+                    json!({ "events": fresh, "cursor": format!("n.{}", events.len()),
+                           "still_waiting": fresh.is_empty() }),
+                )
             }
             other => rpc_error(id, -32601, &format!("no method {other}")),
         }
