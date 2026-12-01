@@ -182,6 +182,8 @@ pub struct Plugin {
     pub refresh_in_progress: Arc<AtomicBool>,
     pub env: ContractEnv,
     pub nonces: NonceCache,
+    /// The node's socket, for the writes that call Tracon.
+    pub node: Option<crate::tracon::Node>,
 }
 
 const PLUGIN_WRITE: &str = "Applied only once the operator approves this call on a card showing the change; a version or preview that has moved since is refused as stale, and nothing is written.";
@@ -236,18 +238,34 @@ impl Host for Plugin {
         let refresh = self.refresh_in_progress.load(Ordering::Acquire);
         let token = caller.preview_token.clone();
         let write = op.write;
-        let ran = blocking(move || {
-            let ctx = Ctx {
-                store: &store,
-                refresh_in_progress: refresh,
+        let ran = if ops::NODE_OPS.contains(&op.name) {
+            // Checked against the preview first, then run: the write itself
+            // refuses a task that was linked meanwhile.
+            let checked = {
+                let store = store.clone();
+                let args = args.clone();
+                blocking(move || preview::check(&store, op.name, &args, token.as_deref())).await?
             };
-            if write {
-                preview::apply(&ctx, op.name, &args, token.as_deref())
-            } else {
-                ops::run(&ctx, op.name, &args).map_err(ApplyError::Op)
+            match checked {
+                Err(e) => Err(e),
+                Ok(()) => ops::run_with_node(store, refresh, self.node.as_ref(), op.name, args)
+                    .await
+                    .map_err(preview::applied),
             }
-        })
-        .await?;
+        } else {
+            blocking(move || {
+                let ctx = Ctx {
+                    store: &store,
+                    refresh_in_progress: refresh,
+                };
+                if write {
+                    preview::apply(&ctx, op.name, &args, token.as_deref())
+                } else {
+                    ops::run(&ctx, op.name, &args).map_err(ApplyError::Op)
+                }
+            })
+            .await?
+        };
         if write {
             // The author of a change is the caller the node attests, never a
             // name in the arguments. Workboard keeps no history of its own, so
@@ -377,6 +395,12 @@ impl Host for Standalone {
             });
         }
         let op = ops::find(name).ok_or_else(|| unknown(name))?;
+        if ops::NODE_OPS.contains(&op.name) {
+            // Nothing to propose: only a Tracon node can run it.
+            return Ok(tool_error(&OpError::Tracon(
+                crate::tracon::needs_plugin_mode(),
+            )));
+        }
         let store = self.store.clone();
         let proposals = self.proposals.clone();
         let answer = blocking(move || -> Result<Value, OpError> {

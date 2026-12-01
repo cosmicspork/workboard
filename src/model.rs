@@ -138,6 +138,8 @@ pub struct Project {
     pub created_at: String,
     pub updated_at: String,
     pub version: i64,
+    /// The repository "Start in Tracon" uses for its tasks: a remote URL.
+    pub repo_remote: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
@@ -213,6 +215,126 @@ pub struct Task {
     pub project_source: Option<String>,
     pub tags: Vec<String>,
     pub jira_tags: Vec<String>,
+    /// The Tracon work item linked to the task, if any.
+    pub tracon: Option<TraconLink>,
+}
+
+/// A Tracon work item as Workboard last saw it. Tracon owns all of it; it is
+/// copied, never written back.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Snapshot {
+    pub title: Option<String>,
+    /// As `work/show` says: `ready`, `blocked`, `in_session` or `closed`
+    /// (or `deleted` once Tracon no longer has it).
+    pub state: Option<String>,
+    /// The published change's state: `published`, `merged` or `closed`.
+    pub change_state: Option<String>,
+    pub change_url: Option<String>,
+    /// The session holding the item, if one does.
+    pub holder: Option<String>,
+    /// That session's phase (`plan`, `execute` or `review`), when known.
+    pub phase: Option<String>,
+}
+
+pub const STAGES: [&str; 8] = [
+    "ready",
+    "blocked",
+    "planning",
+    "executing",
+    "published",
+    "merged",
+    "closed",
+    "deleted",
+];
+
+impl Snapshot {
+    /// The item as `work/show`, `work/list` or an event renders it. The
+    /// holder's phase comes from `sessions`, which only `work/show` lists;
+    /// `phase` is kept when the item does not say.
+    pub fn from_item(item: &serde_json::Value, phase: Option<String>) -> Self {
+        let text = |v: &serde_json::Value| v.as_str().map(str::to_owned);
+        let holder = text(&item["holder"]);
+        let listed = holder.as_deref().and_then(|holder| {
+            item["sessions"]
+                .as_array()?
+                .iter()
+                .find(|s| s["id"].as_str() == Some(holder))
+                .and_then(|s| text(&s["phase"]))
+        });
+        Self {
+            title: text(&item["title"]),
+            state: text(&item["state"]),
+            change_state: text(&item["change"]["state"]),
+            change_url: text(&item["change"]["url"]),
+            phase: if holder.is_some() {
+                listed.or(phase)
+            } else {
+                None
+            },
+            holder,
+        }
+    }
+
+    /// The item marked as gone from Tracon, keeping what was last seen.
+    pub fn deleted(mut self) -> Self {
+        self.state = Some("deleted".into());
+        self.holder = None;
+        self.phase = None;
+        self
+    }
+
+    /// Where the work stands, one of [`STAGES`]: a merged change wins, then
+    /// a closed item, a published change, a holding session (planning while
+    /// it plans), and otherwise ready or blocked.
+    pub fn stage(&self) -> &'static str {
+        let state = self.state.as_deref();
+        if state == Some("deleted") {
+            "deleted"
+        } else if self.change_state.as_deref() == Some("merged") {
+            "merged"
+        } else if state == Some("closed") {
+            "closed"
+        } else if self.change_url.is_some() {
+            "published"
+        } else if self.holder.is_some() {
+            if self.phase.as_deref() == Some("plan") {
+                "planning"
+            } else {
+                "executing"
+            }
+        } else if state == Some("blocked") {
+            "blocked"
+        } else {
+            "ready"
+        }
+    }
+}
+
+/// A task's link to a Tracon work item, and the item's last snapshot.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TraconLink {
+    pub work_id: String,
+    /// Workboard created the item (rather than linking an existing one).
+    pub created: bool,
+    /// One of ready, blocked, planning, executing, published, merged, closed
+    /// or deleted, from the snapshot.
+    pub stage: String,
+    #[serde(flatten)]
+    pub snapshot: Snapshot,
+    pub synced_at: Option<String>,
+}
+
+/// The board's view of Tracon: whether it can reach it, and how the last
+/// refresh of linked items went.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TraconSync {
+    /// Running as a Tracon plugin with the node's socket. Without it the
+    /// Tracon routes answer `tracon_needs_plugin_mode`.
+    pub available: bool,
+    pub last_attempt_at: Option<String>,
+    pub last_success_at: Option<String>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -234,6 +356,7 @@ pub struct Board {
     pub projects: Vec<Project>,
     pub tasks: Vec<Task>,
     pub sync: Sync,
+    pub tracon: TraconSync,
 }
 
 /// `board`: every filter is optional, and all given must match.
@@ -250,6 +373,10 @@ pub struct BoardQuery {
     /// One of inbox, next, waiting, later, done.
     #[serde(default)]
     pub state: Option<String>,
+    /// `linked`: tasks with a Tracon work item. `merged_open`: tasks whose
+    /// item's change merged but that are not done here yet.
+    #[serde(default)]
+    pub tracon: Option<String>,
 }
 
 /// An operation that takes no arguments.
@@ -288,4 +415,56 @@ pub struct ProjectDelete {
     pub id: String,
     #[serde(flatten)]
     pub project: DeleteProject,
+}
+
+/// `task_tracon_start`: create a Tracon work item for a task and link it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraconStart {
+    /// The task's Workboard id (not its Jira key).
+    pub id: String,
+    /// The repository's remote URL; left out, the task's project's
+    /// repository.
+    #[serde(default)]
+    pub repo_remote: Option<String>,
+    /// Also save `repo_remote` as the task's project's repository; only when
+    /// the project has none yet.
+    #[serde(default)]
+    pub save_to_project: bool,
+}
+
+/// `task_tracon_link`: link a task to an existing Tracon work item.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraconLinkInput {
+    /// The task's Workboard id (not its Jira key).
+    pub id: String,
+    /// The Tracon work item's id, or 6 or more of its leading characters.
+    pub work_id: String,
+}
+
+/// `task_tracon_unlink`: forget a task's Tracon work item. The item itself
+/// is left alone.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TraconUnlink {
+    /// The task's Workboard id (not its Jira key).
+    pub id: String,
+    /// The work id the task is linked to now, as `task` shows it.
+    pub work_id: String,
+}
+
+/// `project_set_repo`: a project's default repository for "Start in Tracon".
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRepo {
+    /// The project's id.
+    pub id: String,
+    /// The project's `version` as last read.
+    pub version: i64,
+    /// A remote URL (`https://…`, `ssh://…` or `git@host:org/repo.git`), or
+    /// null to clear it.
+    #[serde(deserialize_with = "present")]
+    #[schemars(required)]
+    pub repo_remote: Option<String>,
 }

@@ -39,11 +39,12 @@
   let adding = $state(false);
 
   function loadFilter(): Filter {
-    const empty = { query: '', projectId: '', tags: [] };
+    const empty: Filter = { query: '', projectId: '', tags: [], tracon: '' };
     try {
       const saved = JSON.parse(localStorage.getItem(FILTER_KEY) ?? 'null') as Partial<Filter> | null;
       if (!saved) return empty;
-      return { query: typeof saved.query === 'string' ? saved.query : '', projectId: typeof saved.projectId === 'string' ? saved.projectId : '', tags: Array.isArray(saved.tags) ? saved.tags.filter(tag => typeof tag === 'string') : [] };
+      const tracon = saved.tracon === 'linked' || saved.tracon === 'merged_open' ? saved.tracon : '';
+      return { query: typeof saved.query === 'string' ? saved.query : '', projectId: typeof saved.projectId === 'string' ? saved.projectId : '', tags: Array.isArray(saved.tags) ? saved.tags.filter(tag => typeof tag === 'string') : [], tracon };
     } catch { return empty; }
   }
   $effect(() => {
@@ -72,7 +73,7 @@
   function projects(): Project[] { return board?.projects ?? []; }
   function rank(project: Project) { return projects().findIndex(item => item.id === project.id) + 1; }
   function projectName(task: Task) { return projects().find(project => project.id === task.effective_project_id)?.name ?? null; }
-  function filterActive() { return Boolean(filter.query || filter.projectId || filter.tags.length); }
+  function filterActive() { return Boolean(filter.query || filter.projectId || filter.tags.length || filter.tracon); }
   function addTagFilter(tag: string) { if (!filter.tags.includes(tag)) filter.tags = [...filter.tags, tag]; }
   async function reloadConflict(id: string) {
     await loadBoard();
@@ -130,8 +131,13 @@
       selected = [];
     } catch (error) { mutationError = error instanceof Error ? error.message : 'Could not assign the project.'; }
   }
-  async function projectAction(action: () => Promise<unknown>) {
-    await mutate(action);
+  async function projectAction<T>(action: () => Promise<T>): Promise<T> {
+    return mutate(action);
+  }
+  /** Linked Tracon items, refreshed on load; their status shows on the board. */
+  async function refreshTracon() {
+    try { await api.traconRefresh(); } catch { /* the board carries the outcome */ }
+    await loadBoard();
   }
   async function refreshJira() {
     refreshBusy = true;
@@ -165,7 +171,7 @@
 
   onMount(() => {
     readHash();
-    void loadBoard(true);
+    void loadBoard(true).then(() => { if (board?.tracon.available) void refreshTracon(); });
     window.addEventListener('hashchange', readHash);
     const refreshOnFocus = () => { if (document.visibilityState === 'visible') void loadBoard(); };
     window.addEventListener('focus', refreshOnFocus);
@@ -194,6 +200,7 @@
       {/each}
     </nav>
     <div class="sidebar-bottom"><span class="sync-dot" class:syncing={board?.sync.refresh_in_progress || refreshBusy}></span><div><strong>Jira snapshot</strong><small>{board?.sync.last_success_at ? `Updated ${new Date(board.sync.last_success_at).toLocaleString()}` : 'Never refreshed'}</small></div></div>
+    {#if board?.tracon.available}<div class="sidebar-bottom tracon-status"><span class="sync-dot" class:failed={Boolean(board.tracon.error_code)}></span><div><strong>Tracon items</strong><small>{board.tracon.error_code ? 'Last refresh failed' : board.tracon.last_success_at ? `Updated ${new Date(board.tracon.last_success_at).toLocaleString()}` : 'Not refreshed yet'}</small></div></div>{/if}
   </aside>
 
   <main class="main-content">
@@ -204,6 +211,7 @@
     <div class="content-wrap">
       {#if loadError}<Banner tone="crit" role="alert" detail={loadError}>Could not load the board{#snippet action()}<button class="lnk" onclick={() => loadBoard(true)}>Try again</button>{/snippet}</Banner>{/if}
       {#if board?.sync.error_code}<Banner tone="crit" role="status">{refreshErrorText(board.sync.error_code)}</Banner>{/if}
+      {#if board?.tracon.available && board.tracon.error_code}<Banner tone="crit" role="status" detail={board.tracon.error_message ?? undefined}>Could not refresh the linked Tracon items. The board shows what it saw last.{#snippet action()}<button class="lnk" onclick={refreshTracon}>Try again</button>{/snippet}</Banner>{/if}
       {#if mutationError}<Banner tone="crit" role="alert">{mutationError}{#snippet action()}<button class="lnk" onclick={() => loadBoard()}>Reload board</button>{/snippet}</Banner>{/if}
 
       {#if showAdd}
@@ -222,7 +230,7 @@
       {#if loading && !board}<Empty loading>Loading your board…</Empty>
       {:else if view === 'morning'}
         <section class="page-heading"><h1>Good morning</h1><span class="date">{board?.local_date ?? ''}</span><p class="subheading">A clear view of what matters today.</p></section>
-        <FilterBar bind:filter projects={projects()} tags={tagOptions()} label="Search morning tasks" />
+        <FilterBar bind:filter projects={projects()} tags={tagOptions()} tracon={board?.tracon.available ?? false} label="Search morning tasks" />
         <section class="morning-section">
           <SectionHeader detail={morningToday().length}>Today{#snippet aside()}<a class="lnk" href="#/next">Manage Next</a>{/snippet}</SectionHeader>
           {#if morningToday().length}{@render rows(morningToday())}
@@ -244,11 +252,13 @@
             projects={projects()}
             counts={openCountsByProject(board?.tasks ?? [])}
             onCreate={(input: ProjectInput) => projectAction(() => api.createProject(input))}
+            tracon={board?.tracon.available ?? false}
             onUpdate={(project: Project, input: ProjectInput) => projectAction(() => api.updateProject(project.id, project.version, input))}
+            onSetRepo={(project: Project, repo: string | null) => projectAction(() => api.setProjectRepo(project.id, project.version, repo))}
             onMove={(ids: string[]) => projectAction(() => api.orderProjects(ids))}
             onDelete={(project: Project) => projectAction(() => api.deleteProject(project.id, project.version))} />
         {:else}
-          <FilterBar bind:filter projects={projects()} tags={tagOptions()} label="Search tasks" />
+          <FilterBar bind:filter projects={projects()} tags={tagOptions()} tracon={board?.tracon.available ?? false} label="Search tasks" />
           {#if view === 'inbox'}
             {@const tasks = inboxVisible()}
             {#if tasks.length}<div class="bulk-toolbar"><label class="check-label"><input type="checkbox" checked={selectedVisible(tasks).length === tasks.length && tasks.length > 0} onchange={() => toggleAll(tasks)} /> Select all visible</label><span class="note">{selectedVisible(tasks).length} selected</span>{#if selectedVisible(tasks).length}<label class="bulk-date">Project <select bind:value={assignTarget}><option value="">No project</option>{#each projects() as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label><button class="btn" onclick={bulkAssign}>Assign project</button><label class="bulk-date">Review date <input type="date" bind:value={reviewDate} /></label><button class="btn" onclick={() => bulk('next')}>Move to Next</button><button class="btn" onclick={() => bulk('later')}>Move to Later</button><button class="lnk" onclick={() => bulk('done')}>Dismiss to Done</button>{/if}</div>
@@ -272,4 +282,4 @@
   </main>
 </div>
 
-{#if editorTask}<div class="dialog-backdrop"><div role="dialog" aria-modal="true" aria-labelledby="editor-title"><TaskEditor task={editorTask} projects={projects()} onSave={saveEdit} onCancel={() => editorTask = null} onReload={() => reloadConflict(editorTask!.id)} /></div></div>{/if}
+{#if editorTask}<div class="dialog-backdrop"><div role="dialog" aria-modal="true" aria-labelledby="editor-title"><TaskEditor task={editorTask} projects={projects()} tracon={board?.tracon.available ?? false} onTracon={() => loadBoard()} onSave={saveEdit} onCancel={() => editorTask = null} onReload={() => reloadConflict(editorTask!.id)} /></div></div>{/if}

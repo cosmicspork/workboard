@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError, type Link, type Project, type State, type Task, type UpdateTask } from './lib/api';
+  import { api, ApiError, stageLabels, type Link, type Project, type State, type Task, type TraconLink, type UpdateTask } from './lib/api';
   import { parseTags } from './lib/views';
   import { Banner, Segmented, Toggle } from '@tracon/ui/svelte';
 
@@ -13,6 +13,10 @@
   export let onCancel: () => void;
   export let onReload: () => Promise<Task | undefined>;
   export let projects: Project[] = [];
+  /** Running under Tracon with the node's socket: the Tracon controls show. */
+  export let tracon = false;
+  /** After a Tracon change, so the board shows it. */
+  export let onTracon: () => unknown = () => {};
   let titleOverride = task.title_override ?? (task.jira ? '' : task.title);
   let nextAction = task.next_action;
   let notes = task.notes;
@@ -28,6 +32,14 @@
   let conflict = false;
   let editVersion = task.version;
   let copied = false;
+  let link: TraconLink | null = task.tracon;
+  let repoProject = projects.find(project => project.id === task.effective_project_id);
+  let repo = repoProject?.repo_remote ?? '';
+  let saveRepo = false;
+  let workId = '';
+  let traconBusy = false;
+  let traconError = '';
+  let confirmUnlink = false;
 
   $: derivedProject = task.project_source === 'jira' ? projects.find(project => project.id === task.effective_project_id) : undefined;
   function addLink() { links = [...links, { label: '', url: '' }]; }
@@ -43,6 +55,21 @@
       setTimeout(() => { copied = false; }, 1500);
     } catch { copied = false; }
   }
+  async function traconAction(action: () => Promise<Task>) {
+    traconError = '';
+    traconBusy = true;
+    try {
+      link = (await action()).tracon;
+      confirmUnlink = false;
+      workId = '';
+      await onTracon();
+    } catch (reason) {
+      traconError = reason instanceof Error ? reason.message : 'Tracon could not do that.';
+    } finally { traconBusy = false; }
+  }
+  const startInTracon = () => traconAction(() => api.traconStart(task.id, repo.trim() || null, saveRepo));
+  const linkExisting = () => traconAction(() => api.traconLink(task.id, workId.trim()));
+  const unlink = () => traconAction(() => api.traconUnlink(task.id, link!.work_id));
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     error = '';
@@ -110,6 +137,27 @@
     {/each}
     {#if links.length < 20}<button type="button" class="lnk" onclick={addLink}>Add link</button>{/if}
   </fieldset>
+  {#if tracon}
+    <section class="tracon-panel" aria-labelledby="tracon-heading">
+      <h3 id="tracon-heading">Tracon</h3>
+      {#if link}
+        <div class="tracon-row"><span class="stage-badge {link.stage}">{stageLabels[link.stage]}</span><code>{link.work_id}</code>{#if link.title}<span>{link.title}</span>{/if}</div>
+        <div class="tracon-row">{#if link.change_url}<a class="lnk" href={link.change_url} target="_blank" rel="noopener noreferrer">Open the change</a>{/if}{#if link.synced_at}<span class="note">Seen {new Date(link.synced_at).toLocaleString()}</span>{/if}</div>
+        {#if confirmUnlink}
+          <div class="tracon-row"><span class="note">Unlink? The item stays in Tracon as it is.</span><button type="button" class="btn d" disabled={traconBusy} onclick={unlink}>Unlink</button><button type="button" class="lnk" onclick={() => (confirmUnlink = false)}>Keep</button></div>
+        {:else}
+          <div class="tracon-row"><button type="button" class="lnk" onclick={() => (confirmUnlink = true)}>Unlink</button></div>
+        {/if}
+      {:else}
+        <label>Repository<input bind:value={repo} maxlength="2048" placeholder="git@github.com:org/repo.git" /></label>
+        {#if repoProject && !repoProject.repo_remote && repo.trim()}<label class="check-label"><input type="checkbox" bind:checked={saveRepo} /> Save as {repoProject.name}'s repository</label>{/if}
+        <p class="field-hint">Creates one work item there{task.jira ? `, titled “${task.jira.key}: …”, with the Jira link and description` : ''} and this task's next action and notes. Tracon owns it from then on.</p>
+        <div class="tracon-row"><button type="button" class="btn" disabled={traconBusy || !repo.trim()} onclick={startInTracon}>{traconBusy ? 'Starting…' : 'Start in Tracon'}</button></div>
+        <div class="tracon-row"><label>Or link an existing item<input bind:value={workId} maxlength="64" placeholder="Work item id" /></label><button type="button" class="lnk" disabled={traconBusy || workId.trim().length < 6} onclick={linkExisting}>Link</button></div>
+      {/if}
+      {#if traconError}<Banner tone="crit" role="alert">{traconError}</Banner>{/if}
+    </section>
+  {/if}
   {#if error}<Banner tone="crit" role="alert">{error}{#snippet action()}{#if conflict}<button type="button" class="lnk" onclick={reloadConflict}>Reload latest task</button>{/if}{/snippet}</Banner>{/if}
   <div class="editor-actions"><button type="button" class="lnk" onclick={onCancel}>Cancel</button><button type="submit" class="btn p" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div>
 </form>

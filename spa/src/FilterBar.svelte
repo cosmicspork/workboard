@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Project } from './lib/api';
   import { UNASSIGNED, type Filter } from './lib/views';
-  let { filter = $bindable(), projects, tags, label }: { filter: Filter; projects: Project[]; tags: string[]; label: string } = $props();
+  let { filter = $bindable(), projects, tags, label, tracon = false }: { filter: Filter; projects: Project[]; tags: string[]; label: string; tracon?: boolean } = $props();
   let draft = $state('');
 
   function addTag(raw: string) {
@@ -23,6 +23,7 @@
 <div class="list-toolbar">
   <label class="search-box"><span aria-hidden="true">⌕</span><input bind:value={filter.query} placeholder="Search title, notes, Jira key, tags" aria-label={label} />{#if filter.query}<button type="button" aria-label="Clear search" onclick={() => filter.query = ''}>×</button>{/if}</label>
   <label class="project-filter">Project<select bind:value={filter.projectId}><option value="">All work</option>{#each projects as project (project.id)}<option value={project.id}>{project.name}</option>{/each}<option value={UNASSIGNED}>No project</option></select></label>
+  {#if tracon || filter.tracon}<label class="project-filter">Tracon<select bind:value={filter.tracon}><option value="">Any</option><option value="linked">In Tracon</option><option value="merged_open">Merged, not done</option></select></label>{/if}
 </div>
 <div class="tag-filter">
   {#each filter.tags as tag (tag)}<span class="tag-chip active-chip">{tag}<button type="button" aria-label={`Remove tag filter ${tag}`} onclick={() => removeTag(tag)}>×</button></span>{/each}

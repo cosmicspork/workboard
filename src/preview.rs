@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 
 use crate::contract::canonical;
 use crate::model::{
-    AssignProject, CreateProject, CreateTask, Project, ProjectDelete, ProjectOrder, ProjectUpdate,
-    Task, TaskUpdate, TriageInput, VersionedId,
+    AssignProject, CreateProject, CreateTask, Project, ProjectDelete, ProjectOrder, ProjectRepo,
+    ProjectUpdate, Task, TaskUpdate, TraconLinkInput, TraconStart, TraconUnlink, TriageInput,
+    VersionedId,
 };
 use crate::ops::{self, Ctx, OpError, input};
 use crate::store::{self, Store, StoreError};
@@ -58,8 +59,21 @@ pub fn apply(
     args: &Value,
     expected: Option<&str>,
 ) -> Result<Value, ApplyError> {
+    check(ctx.store, name, args, expected)?;
+    ops::run(ctx, name, args).map_err(applied)
+}
+
+/// Refuse as stale when the board is no longer as `expected` (a preview's
+/// token) describes it. Writes nothing; a write that calls the node checks
+/// this first, then runs.
+pub fn check(
+    store: &Store,
+    name: &str,
+    args: &Value,
+    expected: Option<&str>,
+) -> Result<(), ApplyError> {
     if let Some(expected) = expected {
-        match token(ctx.store, name, args) {
+        match token(store, name, args) {
             Ok(now) if now.as_deref() == Some(expected) => {}
             Ok(_) | Err(OpError::Store(StoreError::NotFound | StoreError::Conflict)) => {
                 return Err(ApplyError::Stale(STALE.into()));
@@ -67,10 +81,16 @@ pub fn apply(
             Err(err) => return Err(ApplyError::Op(err)),
         }
     }
-    ops::run(ctx, name, args).map_err(|err| match err {
+    Ok(())
+}
+
+/// A write's error as an approved call reports it: a version that moved is
+/// stale.
+pub fn applied(err: OpError) -> ApplyError {
+    match err {
         OpError::Store(StoreError::Conflict) => ApplyError::Stale(STALE.into()),
         err => ApplyError::Op(err),
-    })
+    }
 }
 
 #[derive(Default)]
@@ -78,6 +98,8 @@ struct Versions {
     tasks: BTreeMap<String, i64>,
     projects: BTreeMap<String, i64>,
     order: Option<Vec<String>>,
+    /// Each task's linked Tracon work id, or null.
+    links: BTreeMap<String, Option<String>>,
 }
 
 impl Versions {
@@ -91,6 +113,9 @@ impl Versions {
         }
         if let Some(order) = &self.order {
             v["order"] = json!(order);
+        }
+        if !self.links.is_empty() {
+            v["tracon"] = json!(self.links);
         }
         canonical(&v)
     }
@@ -127,6 +152,34 @@ fn token(store: &Store, name: &str, args: &Value) -> Result<Option<String>, OpEr
         }
         "project_order" => {
             v.order = Some(store.projects()?.into_iter().map(|p| p.id).collect());
+        }
+        "project_set_repo" => {
+            let a: ProjectRepo = input(args)?;
+            let p = project(store, &a.id)?;
+            v.projects.insert(p.id, p.version);
+        }
+        "task_tracon_start" => {
+            // The item's text comes from the task, and its repository may
+            // come from the project.
+            let a: TraconStart = input(args)?;
+            let task = store.task(&a.id)?;
+            if let Some(id) = &task.effective_project_id
+                && let Ok(p) = project(store, id)
+            {
+                v.projects.insert(p.id, p.version);
+            }
+            v.links
+                .insert(task.id.clone(), task.tracon.map(|t| t.work_id));
+            v.tasks.insert(task.id, task.version);
+        }
+        "task_tracon_link" | "task_tracon_unlink" => {
+            let id = if name == "task_tracon_link" {
+                input::<TraconLinkInput>(args)?.id
+            } else {
+                input::<TraconUnlink>(args)?.id
+            };
+            let task = store.task(&id)?;
+            v.links.insert(task.id, task.tracon.map(|t| t.work_id));
         }
         other => return Err(OpError::Unknown(other.into())),
     }
@@ -547,6 +600,97 @@ pub fn preview(store: &Store, name: &str, args: &Value) -> Result<Preview, OpErr
                 ));
             }
             ("reorder projects".into(), rows)
+        }
+        "project_set_repo" => {
+            let a: ProjectRepo = input(args)?;
+            let now = project(store, &a.id)?;
+            if now.version != a.version {
+                return Err(StoreError::Conflict.into());
+            }
+            let proposed = a
+                .repo_remote
+                .as_deref()
+                .map(store::validate_repo_remote)
+                .transpose()?;
+            let mut t = Table(Vec::new());
+            t.row("Repository", opt(&now.repo_remote), opt(&proposed));
+            (
+                format!(
+                    "set the repository of project “{}”",
+                    one_line(&now.name, 80)
+                ),
+                format!(
+                    "Where “Start in Tracon” creates work items for this project's tasks.\n\n{}",
+                    t.render(["Field", "Now", "Proposed"])
+                ),
+            )
+        }
+        "task_tracon_start" => {
+            let a: TraconStart = input(args)?;
+            let task = store.task(&a.id)?;
+            crate::tracon::unlinked(&task)?;
+            let (remote, project) =
+                crate::tracon::repo_for(store, &task, a.repo_remote.as_deref())?;
+            let (title, body) = crate::tracon::item_text(&task, None);
+            let mut out = format!(
+                "Creates one Tracon work item for {} and links it to the task. Tracon owns the item from then on; Workboard never writes to it again.\n\n",
+                label(&task)
+            );
+            let mut t = Table(Vec::new());
+            t.row("Repository", String::new(), remote.clone());
+            t.row("Title", String::new(), title);
+            t.row("Origin ref", String::new(), task.id.clone());
+            out.push_str(&t.render(["Field", "", "New"]));
+            out.push_str(&block("Body", "markdown", &body));
+            if task.jira.is_some() {
+                out.push_str("\nThe Jira description is read through jira-review when this runs and added to the body under “Description (from Jira)”.\n");
+            }
+            if a.save_to_project
+                && let Some(p) = project.filter(|p| p.repo_remote.is_none())
+            {
+                out.push_str(&format!(
+                    "\nAlso saves the repository on project “{}”.\n",
+                    cell(&p.name)
+                ));
+            }
+            (format!("start {} in Tracon", label(&task)), out)
+        }
+        "task_tracon_link" => {
+            let a: TraconLinkInput = input(args)?;
+            store::validate_work_id(a.work_id.trim())?;
+            let task = store.task(&a.id)?;
+            crate::tracon::unlinked(&task)?;
+            (
+                format!(
+                    "link {} to Tracon work item {}",
+                    label(&task),
+                    a.work_id.trim()
+                ),
+                format!(
+                    "Links {} to Tracon work item `{}`, after checking Tracon has it. The item is not changed.\n",
+                    label(&task),
+                    a.work_id.trim()
+                ),
+            )
+        }
+        "task_tracon_unlink" => {
+            let a: TraconUnlink = input(args)?;
+            let task = store.task(&a.id)?;
+            if task.tracon.as_ref().map(|t| t.work_id.as_str()) != Some(a.work_id.as_str()) {
+                return Err(StoreError::Conflict.into());
+            }
+            (
+                format!(
+                    "unlink {} from Tracon work item {}",
+                    label(&task),
+                    a.work_id
+                ),
+                format!(
+                    "Forgets Tracon work item `{}` on {}. The item stays in Tracon as it is.\n",
+                    a.work_id,
+                    label(&task)
+                ),
+            )
         }
         other if ops::find(other).is_some_and(|op| !op.write) => {
             return Err(OpError::BadInput(format!("{other} only reads")));

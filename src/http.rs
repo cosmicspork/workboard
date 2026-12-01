@@ -25,6 +25,7 @@ use url::Url;
 use crate::{
     jira, ops,
     store::{Store, StoreError},
+    tracon,
 };
 
 #[derive(Clone)]
@@ -34,6 +35,9 @@ pub struct App {
     /// Where a refresh asks jira-review's `search`.
     pub jira: jira::Source,
     pub refresh_in_progress: Arc<AtomicBool>,
+    /// The node's socket, in plugin mode when the node passed one: what
+    /// starts, links and refreshes Tracon work items.
+    pub tracon: Option<tracon::Node>,
 }
 
 /// The Jira site a refresh checks jira-review's answer against.
@@ -133,24 +137,22 @@ async fn serve_op(
         Ok(args) => args,
         Err(response) => return response,
     };
-    let store = app.store.clone();
     let refresh = app.refresh_in_progress.load(Ordering::Acquire);
-    let ran = blocking(move || {
-        let ctx = ops::Ctx {
-            store: &store,
-            refresh_in_progress: refresh,
-        };
-        ops::run(&ctx, op.name, &args)
-    })
+    let ran = ops::run_with_node(
+        app.store.clone(),
+        refresh,
+        app.tracon.as_ref(),
+        op.name,
+        args,
+    )
     .await;
     match ran {
-        Err(response) => response,
-        Ok(Err(err)) => {
+        Err(err) => {
             let (status, code, message) = err.parts();
             let status = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
             error(status, code, &message)
         }
-        Ok(Ok(value)) => {
+        Ok(value) => {
             let status = StatusCode::from_u16(op.status).unwrap_or(StatusCode::OK);
             if status == StatusCode::NO_CONTENT {
                 status.into_response()
@@ -247,6 +249,10 @@ async fn refresh(
     // Plugin mode: jira-review's `search` through the node's `tools/call`, as
     // this plugin. Standalone: a `jira-review mcp` child (see `jira`).
     let outcome = jira::fetch(&app.jira, &site, bound).await;
+    // Linked Tracon items refresh alongside; their outcome is on the board.
+    if let Some(node) = &app.tracon {
+        let _ = tracon::refresh(app.store.clone(), node).await;
+    }
     let now = chrono::Utc::now().to_rfc3339();
     match outcome {
         Ok((identity, issues)) => {
@@ -281,6 +287,38 @@ async fn refresh(
             Err(error(status, code, &err.message))
         }
     }
+}
+
+/// Refresh the linked Tracon work items' snapshots, and answer the board's
+/// Tracon status. Without the node it answers `tracon_needs_plugin_mode`.
+async fn refresh_tracon(
+    State(app): State<App>,
+    bytes: Result<Bytes, BytesRejection>,
+) -> ApiResult<crate::model::TraconSync> {
+    let bytes = body(bytes)?;
+    let value: Value = parse(&bytes)?;
+    if value != json!({}) {
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+            "Expected an empty JSON object.",
+        ));
+    }
+    let Some(node) = &app.tracon else {
+        let err = ops::OpError::Tracon(tracon::needs_plugin_mode());
+        let (status, code, message) = err.parts();
+        return Err(error(
+            StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT),
+            code,
+            &message,
+        ));
+    };
+    let _ = tracon::refresh(app.store.clone(), node).await;
+    let store = app.store.clone();
+    let board = blocking(move || store.board(chrono::Local::now().date_naive().to_string(), false))
+        .await?
+        .map_err(|_| internal())?;
+    Ok(Json(board.tracon))
 }
 
 async fn asset(uri: Uri) -> Response {
@@ -405,7 +443,9 @@ pub(crate) fn api() -> Router<App> {
         router = router.route(path, methods);
     }
     // Each in `ops::HTTP_ONLY`, with why it is not a tool.
-    router.route("/api/jira/refresh", post(refresh))
+    router
+        .route("/api/jira/refresh", post(refresh))
+        .route("/api/tracon/refresh", post(refresh_tracon))
 }
 
 /// The standalone server: the API and the embedded SPA, behind the loopback

@@ -49,7 +49,7 @@ fn the_manifest_is_contract_1_with_a_ui_and_versioned_with_the_crate() {
     );
     assert_eq!(
         m["node_methods"].as_array().unwrap(),
-        &[toml::Value::from("tools/call")]
+        &["tools/call", "work/create", "work/show", "work/list"].map(toml::Value::from)
     );
     assert_eq!(m["name"].as_str(), Some("workboard"));
     assert_eq!(m["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));

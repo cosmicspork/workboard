@@ -1,6 +1,7 @@
 use crate::model::{
     AssignProject, Board, CreateProject, CreateTask, Identity, JiraFact, Link, ParentIssue,
-    Project, SourceIssue, Sync, Task, TriageInput, UpdateProject, UpdateTask,
+    Project, Snapshot, SourceIssue, Sync, Task, TraconLink, TraconSync, TriageInput, UpdateProject,
+    UpdateTask,
 };
 use anyhow::{Context, anyhow};
 use chrono::NaiveDate;
@@ -16,6 +17,9 @@ pub struct Store {
     /// The configured Jira site; browse links and refreshes need it, the rest
     /// of the board does not.
     site: Option<Url>,
+    /// Started by a Tracon node with its socket, so the board can start,
+    /// link and refresh Tracon work items.
+    tracon: bool,
 }
 
 #[derive(Debug)]
@@ -45,11 +49,12 @@ impl std::error::Error for StoreError {}
 const MAX_TAGS: usize = 20;
 const MAX_PROJECT_KEYS: usize = 50;
 
-const TASK_SELECT: &str = "SELECT t.id,t.jira_issue_id,t.title_override,t.next_action,t.notes,t.state,t.today,t.waiting_for,t.review_on,t.links_json,t.created_at,t.updated_at,t.version,j.id,j.key,j.summary,j.status_name,j.status_category,j.priority,j.issue_type,j.last_seen_at,j.present_in_latest,t.project_id,j.labels_json,j.parent_key,j.parent_summary,j.parent_type FROM tasks t LEFT JOIN jira_issues j ON j.id=t.jira_issue_id";
+const TASK_SELECT: &str = "SELECT t.id,t.jira_issue_id,t.title_override,t.next_action,t.notes,t.state,t.today,t.waiting_for,t.review_on,t.links_json,t.created_at,t.updated_at,t.version,j.id,j.key,j.summary,j.status_name,j.status_category,j.priority,j.issue_type,j.last_seen_at,j.present_in_latest,t.project_id,j.labels_json,j.parent_key,j.parent_summary,j.parent_type,t.tracon_work_id,t.tracon_created,t.tracon_title,t.tracon_state,t.tracon_change_state,t.tracon_change_url,t.tracon_holder,t.tracon_phase,t.tracon_synced_at FROM tasks t LEFT JOIN jira_issues j ON j.id=t.jira_issue_id";
 
 const MIGRATIONS: &[&str] = &[
     "CREATE TABLE jira_issues(id TEXT PRIMARY KEY,key TEXT NOT NULL,summary TEXT NOT NULL,status_name TEXT NOT NULL,status_category TEXT NOT NULL CHECK(status_category IN ('new','indeterminate','done')),priority TEXT,issue_type TEXT,last_seen_at TEXT NOT NULL,present_in_latest INTEGER NOT NULL CHECK(present_in_latest IN (0,1))); CREATE TABLE tasks(id TEXT PRIMARY KEY,jira_issue_id TEXT UNIQUE REFERENCES jira_issues(id),title_override TEXT,next_action TEXT NOT NULL DEFAULT '',notes TEXT NOT NULL DEFAULT '',state TEXT NOT NULL CHECK(state IN ('inbox','next','waiting','later','done')),today INTEGER NOT NULL DEFAULT 0 CHECK(today IN (0,1)),waiting_for TEXT,review_on TEXT,links_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1 CHECK(version>0),CHECK(today=0 OR state='next'),CHECK(jira_issue_id IS NOT NULL OR (title_override IS NOT NULL AND length(trim(title_override))>0))); CREATE TABLE jira_sync(singleton INTEGER PRIMARY KEY CHECK(singleton=1),site TEXT,account_email TEXT,last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,issue_count INTEGER NOT NULL DEFAULT 0,open_count INTEGER NOT NULL DEFAULT 0,done_count INTEGER NOT NULL DEFAULT 0); INSERT INTO jira_sync(singleton) VALUES(1);",
     "ALTER TABLE jira_issues ADD COLUMN labels_json TEXT NOT NULL DEFAULT '[]'; ALTER TABLE jira_issues ADD COLUMN parent_key TEXT; ALTER TABLE jira_issues ADD COLUMN parent_summary TEXT; ALTER TABLE jira_issues ADD COLUMN parent_type TEXT; CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE,position INTEGER NOT NULL UNIQUE,target_on TEXT,jira_keys_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1 CHECK(version>0)); ALTER TABLE tasks ADD COLUMN project_id TEXT REFERENCES projects(id); CREATE TABLE task_tags(task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(task_id,tag)); CREATE INDEX task_tags_tag ON task_tags(tag);",
+    "ALTER TABLE tasks ADD COLUMN tracon_work_id TEXT; CREATE UNIQUE INDEX tasks_tracon_work_id ON tasks(tracon_work_id) WHERE tracon_work_id IS NOT NULL; ALTER TABLE tasks ADD COLUMN tracon_created INTEGER NOT NULL DEFAULT 0 CHECK(tracon_created IN (0,1)); ALTER TABLE tasks ADD COLUMN tracon_title TEXT; ALTER TABLE tasks ADD COLUMN tracon_state TEXT; ALTER TABLE tasks ADD COLUMN tracon_change_state TEXT; ALTER TABLE tasks ADD COLUMN tracon_change_url TEXT; ALTER TABLE tasks ADD COLUMN tracon_holder TEXT; ALTER TABLE tasks ADD COLUMN tracon_phase TEXT; ALTER TABLE tasks ADD COLUMN tracon_synced_at TEXT; ALTER TABLE projects ADD COLUMN repo_remote TEXT; CREATE TABLE tracon_sync(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,error_message TEXT); INSERT INTO tracon_sync(singleton) VALUES(1);",
 ];
 
 impl Store {
@@ -80,7 +85,19 @@ impl Store {
         Ok(Self {
             connection: Mutex::new(connection),
             site: site.cloned(),
+            tracon: false,
         })
+    }
+
+    /// This board in plugin mode with the node's socket: the Tracon controls
+    /// show and the Tracon routes work.
+    pub fn with_tracon(mut self, available: bool) -> Self {
+        self.tracon = available;
+        self
+    }
+
+    pub fn tracon_available(&self) -> bool {
+        self.tracon
     }
 
     pub fn board(&self, local_date: String, refresh_in_progress: bool) -> anyhow::Result<Board> {
@@ -97,11 +114,13 @@ impl Store {
         let projects = read_projects(&connection)?;
         hydrate(&connection, &mut tasks, &projects)?;
         let sync = read_sync(&connection, refresh_in_progress)?;
+        let tracon = read_tracon_sync(&connection, self.tracon)?;
         Ok(Board {
             local_date,
             projects,
             tasks,
             sync,
+            tracon,
         })
     }
 
@@ -377,6 +396,188 @@ impl Store {
             params![now, error_code],
         )?;
         read_sync(&connection, false)
+    }
+
+    /// Link task `id` to Tracon work item `work_id` with its first
+    /// snapshot. Refused when the task already has an item or the item is
+    /// linked to another task. Linking changes no field of the task's own,
+    /// so its version stays as it is.
+    pub fn link_tracon(
+        &self,
+        id: &str,
+        work_id: &str,
+        created: bool,
+        snapshot: &Snapshot,
+        now: &str,
+    ) -> Result<Task, StoreError> {
+        validate_work_id(work_id)?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(internal)?;
+        let current: Option<Option<String>> = transaction
+            .query_row("SELECT tracon_work_id FROM tasks WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(internal)?;
+        match current {
+            None => return Err(StoreError::NotFound),
+            Some(Some(linked)) => {
+                return Err(StoreError::Invalid(format!(
+                    "This task is already linked to Tracon work item {linked}."
+                )));
+            }
+            Some(None) => {}
+        }
+        let other: Option<String> = transaction
+            .query_row(
+                "SELECT id FROM tasks WHERE tracon_work_id=?1",
+                [work_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(internal)?;
+        if let Some(other) = other {
+            return Err(StoreError::Invalid(format!(
+                "Tracon work item {work_id} is already linked to task {other}."
+            )));
+        }
+        transaction
+            .execute(
+                "UPDATE tasks SET tracon_work_id=?1,tracon_created=?2 WHERE id=?3",
+                params![work_id, created as i64, id],
+            )
+            .map_err(internal)?;
+        write_snapshot(&transaction, work_id, snapshot, now)?;
+        let task = load_task(&transaction, id, self.site.as_ref())?.ok_or(StoreError::NotFound)?;
+        transaction.commit().map_err(internal)?;
+        Ok(task)
+    }
+
+    /// Clear task `id`'s link to `work_id`. Only Workboard's columns change;
+    /// the Tracon item is left alone. A task linked to another item, or to
+    /// none, is refused as changed.
+    pub fn unlink_tracon(&self, id: &str, work_id: &str) -> Result<Task, StoreError> {
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(internal)?;
+        let current: Option<Option<String>> = transaction
+            .query_row("SELECT tracon_work_id FROM tasks WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(internal)?;
+        match current {
+            None => return Err(StoreError::NotFound),
+            Some(linked) if linked.as_deref() != Some(work_id) => {
+                return Err(StoreError::Conflict);
+            }
+            Some(_) => {}
+        }
+        transaction
+            .execute(
+                "UPDATE tasks SET tracon_work_id=NULL,tracon_created=0,tracon_title=NULL,tracon_state=NULL,tracon_change_state=NULL,tracon_change_url=NULL,tracon_holder=NULL,tracon_phase=NULL,tracon_synced_at=NULL WHERE id=?1",
+                [id],
+            )
+            .map_err(internal)?;
+        let task = load_task(&transaction, id, self.site.as_ref())?.ok_or(StoreError::NotFound)?;
+        transaction.commit().map_err(internal)?;
+        Ok(task)
+    }
+
+    /// Every linked item: its work id, its task, and whether this plugin
+    /// created it.
+    pub fn tracon_links(&self) -> Result<Vec<(String, String, bool)>, StoreError> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare("SELECT tracon_work_id,id,tracon_created FROM tasks WHERE tracon_work_id IS NOT NULL ORDER BY id")
+            .map_err(internal)?;
+        statement
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? != 0)))
+            .map_err(internal)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(internal)
+    }
+
+    /// Replace the snapshot of the task linked to `work_id`; `false` when no
+    /// task is. A snapshot is Tracon's, so the task's version stays.
+    pub fn update_snapshot(
+        &self,
+        work_id: &str,
+        snapshot: &Snapshot,
+        now: &str,
+    ) -> Result<bool, StoreError> {
+        let connection = self.lock()?;
+        write_snapshot(&connection, work_id, snapshot, now)
+    }
+
+    /// The snapshot the task linked to `work_id` holds.
+    pub fn snapshot_of(&self, work_id: &str) -> Result<Snapshot, StoreError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT tracon_title,tracon_state,tracon_change_state,tracon_change_url,tracon_holder,tracon_phase FROM tasks WHERE tracon_work_id=?1",
+                [work_id],
+                |r| {
+                    Ok(Snapshot {
+                        title: r.get(0)?,
+                        state: r.get(1)?,
+                        change_state: r.get(2)?,
+                        change_url: r.get(3)?,
+                        holder: r.get(4)?,
+                        phase: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(internal)?
+            .ok_or(StoreError::NotFound)
+    }
+
+    /// The outcome of a Tracon refresh: `error` is `(code, message)` when it
+    /// failed.
+    pub fn record_tracon_sync(
+        &self,
+        now: &str,
+        error: Option<(&str, &str)>,
+    ) -> Result<TraconSync, StoreError> {
+        let connection = self.lock()?;
+        match error {
+            None => connection.execute(
+                "UPDATE tracon_sync SET last_attempt_at=?1,last_success_at=?1,error_code=NULL,error_message=NULL WHERE singleton=1",
+                [now],
+            ),
+            Some((code, message)) => connection.execute(
+                "UPDATE tracon_sync SET last_attempt_at=?1,error_code=?2,error_message=?3 WHERE singleton=1",
+                params![now, code, message],
+            ),
+        }
+        .map_err(internal)?;
+        read_tracon_sync(&connection, self.tracon).map_err(|e| StoreError::Internal(e.to_string()))
+    }
+
+    /// Set or clear project `id`'s repository, the default for "Start in
+    /// Tracon".
+    pub fn set_project_repo(
+        &self,
+        id: &str,
+        version: i64,
+        repo_remote: Option<&str>,
+    ) -> Result<Project, StoreError> {
+        let repo = repo_remote.map(validate_repo_remote).transpose()?;
+        let mut connection = self.lock()?;
+        let transaction = connection.transaction().map_err(internal)?;
+        let current = load_project(&transaction, id)?.ok_or(StoreError::NotFound)?;
+        if current.version != version {
+            return Err(StoreError::Conflict);
+        }
+        transaction
+            .execute(
+                "UPDATE projects SET repo_remote=?1,updated_at=?2,version=version+1 WHERE id=?3 AND version=?4",
+                params![repo, now_utc(), id, version],
+            )
+            .map_err(internal)?;
+        let project = load_project(&transaction, id)?.ok_or(StoreError::NotFound)?;
+        transaction.commit().map_err(internal)?;
+        Ok(project)
     }
 
     /// Refuse a project `name` or Jira `keys` another project already has,
@@ -703,11 +904,99 @@ fn now_utc() -> String {
 fn internal(error: rusqlite::Error) -> StoreError {
     StoreError::Internal(error.to_string())
 }
+fn read_tracon_sync(connection: &Connection, available: bool) -> anyhow::Result<TraconSync> {
+    connection
+        .query_row(
+            "SELECT last_attempt_at,last_success_at,error_code,error_message FROM tracon_sync WHERE singleton=1",
+            [],
+            |r| {
+                Ok(TraconSync {
+                    available,
+                    last_attempt_at: r.get(0)?,
+                    last_success_at: r.get(1)?,
+                    error_code: r.get(2)?,
+                    error_message: r.get(3)?,
+                })
+            },
+        )
+        .map_err(Into::into)
+}
+fn write_snapshot(
+    connection: &Connection,
+    work_id: &str,
+    snapshot: &Snapshot,
+    now: &str,
+) -> Result<bool, StoreError> {
+    let changed = connection
+        .execute(
+            "UPDATE tasks SET tracon_title=?1,tracon_state=?2,tracon_change_state=?3,tracon_change_url=?4,tracon_holder=?5,tracon_phase=?6,tracon_synced_at=?7 WHERE tracon_work_id=?8",
+            params![
+                snapshot.title,
+                snapshot.state,
+                snapshot.change_state,
+                snapshot.change_url,
+                snapshot.holder,
+                snapshot.phase,
+                now,
+                work_id
+            ],
+        )
+        .map_err(internal)?;
+    Ok(changed > 0)
+}
+/// A Tracon work id: the item's id, or the 6 or more leading characters
+/// `work/show` takes.
+pub fn validate_work_id(id: &str) -> Result<(), StoreError> {
+    let ok = (6..=64).contains(&id.len())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(StoreError::Invalid(
+            "A Tracon work item id is 6 to 64 letters, digits, '-' or '_'.".into(),
+        ))
+    }
+}
+/// A repository's remote URL as `work/create` takes it: `https://…`,
+/// `ssh://…`, `git://…` or scp-like `user@host:path`. Returned trimmed.
+pub fn validate_repo_remote(raw: &str) -> Result<String, StoreError> {
+    let remote = raw.trim();
+    let bad = || {
+        StoreError::Invalid(
+            "A repository is its remote URL, such as https://github.com/org/repo.git or git@github.com:org/repo.git.".into(),
+        )
+    };
+    if remote.is_empty() || remote.len() > 2048 || remote.chars().any(char::is_whitespace) {
+        return Err(bad());
+    }
+    if let Ok(url) = Url::parse(remote)
+        && ["https", "http", "ssh", "git"].contains(&url.scheme())
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.path().trim_matches('/').contains(|c: char| c != '/')
+    {
+        if url.password().is_some() {
+            return Err(StoreError::Invalid(
+                "A repository URL must not carry a password.".into(),
+            ));
+        }
+        return Ok(remote.to_string());
+    }
+    // scp-like: [user@]host:path, with no scheme.
+    if !remote.contains("://")
+        && let Some((host, path)) = remote.split_once(':')
+        && !host.is_empty()
+        && !path.is_empty()
+    {
+        return Ok(remote.to_string());
+    }
+    Err(bad())
+}
 fn read_sync(connection: &Connection, refresh_in_progress: bool) -> anyhow::Result<Sync> {
     connection.query_row("SELECT site,account_email,last_attempt_at,last_success_at,error_code,issue_count,open_count,done_count FROM jira_sync WHERE singleton=1", [], |r| Ok(Sync { site:r.get(0)?,account_email:r.get(1)?,last_attempt_at:r.get(2)?,last_success_at:r.get(3)?,error_code:r.get(4)?,issue_count:r.get(5)?,open_count:r.get(6)?,done_count:r.get(7)?,refresh_in_progress })).map_err(Into::into)
 }
-const PROJECT_SELECT: &str =
-    "SELECT id,name,position,target_on,jira_keys_json,created_at,updated_at,version FROM projects";
+const PROJECT_SELECT: &str = "SELECT id,name,position,target_on,jira_keys_json,created_at,updated_at,version,repo_remote FROM projects";
 fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     let keys: String = row.get(4)?;
     Ok(Project {
@@ -719,6 +1008,7 @@ fn project_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
         created_at: row.get(5)?,
         updated_at: row.get(6)?,
         version: row.get(7)?,
+        repo_remote: row.get(8)?,
     })
 }
 fn read_projects(connection: &Connection) -> rusqlite::Result<Vec<Project>> {
@@ -919,5 +1209,28 @@ fn task_from_row(row: &rusqlite::Row<'_>, site: Option<&Url>) -> rusqlite::Resul
         project_source: None,
         tags: Vec::new(),
         jira_tags: Vec::new(),
+        tracon: tracon_from_row(row)?,
     })
+}
+
+/// The linked Tracon work item's snapshot, from columns 27 on.
+fn tracon_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TraconLink>> {
+    let Some(work_id) = row.get::<_, Option<String>>(27)? else {
+        return Ok(None);
+    };
+    let snapshot = Snapshot {
+        title: row.get(29)?,
+        state: row.get(30)?,
+        change_state: row.get(31)?,
+        change_url: row.get(32)?,
+        holder: row.get(33)?,
+        phase: row.get(34)?,
+    };
+    Ok(Some(TraconLink {
+        stage: snapshot.stage().to_string(),
+        work_id,
+        created: row.get::<_, i64>(28)? != 0,
+        snapshot,
+        synced_at: row.get(35)?,
+    }))
 }

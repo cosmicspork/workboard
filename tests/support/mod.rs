@@ -385,3 +385,85 @@ pub fn logged(log: &Path) -> Vec<Value> {
         .map(|l| serde_json::from_str(l).unwrap())
         .collect()
 }
+
+/// The work items a fake Tracon node holds, by id.
+pub type Items = std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, Value>>>;
+
+/// A JSON-RPC error answer.
+pub fn rpc_error(id: &Value, code: i64, message: &str) -> (u16, Value) {
+    (
+        200,
+        json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
+    )
+}
+
+/// A fake node that answers jira-review's `search` (one issue, ABC-2) and
+/// `issue`, and `work/create`, `work/show` and `work/list` over `items`, as
+/// the node renders items. Created items are `workboard`'s.
+pub fn fake_tracon(items: Items) -> NodeReply {
+    std::sync::Arc::new(move |request: &Value| {
+        let id = &request["id"];
+        let params = &request["params"];
+        let ok = |result: Value| (200, json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+        match request["method"].as_str().unwrap_or_default() {
+            "tools/call" => match params["name"].as_str().unwrap_or_default() {
+                "jira-review__search" => {
+                    let body = page(vec![issue("1", "ABC-2", "new")], None);
+                    (200, page_answer(id, &body))
+                }
+                "jira-review__issue" => {
+                    let issue = json!({ "key": params["arguments"]["key"],
+                                        "description": "h2. Steps\nRotate the SIS feed credentials." });
+                    ok(
+                        json!({ "content": [{ "type": "text", "text": issue.to_string() }],
+                               "structuredContent": issue }),
+                    )
+                }
+                other => panic!("unexpected tool {other}"),
+            },
+            "work/create" => {
+                let mut items = items.lock().unwrap();
+                let work_id = format!("{:08x}", 0x3f2a_9100 + items.len());
+                let item = json!({
+                    "id": work_id, "title": params["title"], "state": "ready",
+                    "priority": 2, "project": { "id": "p1", "name": "repo" }, "deps": [],
+                    "holder": null, "acceptance": null,
+                    "origin": { "plugin": "workboard", "ref": params["origin_ref"] },
+                    "body": params["body"], "sessions": [],
+                });
+                items.insert(work_id, item.clone());
+                ok(item)
+            }
+            "work/show" => {
+                let wanted = params["id"].as_str().unwrap_or_default();
+                let items = items.lock().unwrap();
+                match items.iter().find(|(k, _)| k.starts_with(wanted)) {
+                    Some((_, item)) => ok(item.clone()),
+                    None => rpc_error(
+                        id,
+                        -32602,
+                        &format!("work/show: no work item {wanted} on channel work"),
+                    ),
+                }
+            }
+            "work/list" => {
+                assert_eq!(params["origin"], "self");
+                let items = items.lock().unwrap();
+                let listed: Vec<Value> = items
+                    .values()
+                    .filter(|i| i["origin"]["plugin"] == "workboard")
+                    .map(|i| {
+                        let mut i = i.clone();
+                        // work/list renders without the body or sessions.
+                        let o = i.as_object_mut().unwrap();
+                        o.remove("body");
+                        o.remove("sessions");
+                        i
+                    })
+                    .collect();
+                ok(json!({ "items": listed, "total": listed.len(), "priority_levels": [] }))
+            }
+            other => rpc_error(id, -32601, &format!("no method {other}")),
+        }
+    })
+}

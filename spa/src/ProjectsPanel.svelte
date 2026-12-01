@@ -2,13 +2,16 @@
   import type { Project, ProjectInput } from './lib/api';
   import { parseJiraKeys } from './lib/views';
   import { Banner, Empty, Row, SideButton } from '@tracon/ui/svelte';
-  let { projects, counts, onCreate, onUpdate, onMove, onDelete }: {
+  let { projects, counts, tracon = false, onCreate, onUpdate, onSetRepo, onMove, onDelete }: {
     projects: Project[];
     counts: Record<string, number>;
-    onCreate: (input: ProjectInput) => Promise<void>;
-    onUpdate: (project: Project, input: ProjectInput) => Promise<void>;
-    onMove: (ids: string[]) => Promise<void>;
-    onDelete: (project: Project) => Promise<void>;
+    /** Running under Tracon: a project can name its repository. */
+    tracon?: boolean;
+    onCreate: (input: ProjectInput) => Promise<unknown>;
+    onUpdate: (project: Project, input: ProjectInput) => Promise<Project>;
+    onSetRepo: (project: Project, repo: string | null) => Promise<Project>;
+    onMove: (ids: string[]) => Promise<unknown>;
+    onDelete: (project: Project) => Promise<unknown>;
   } = $props();
 
   let editing = $state<string | null>(null);
@@ -16,6 +19,7 @@
   let name = $state('');
   let targetOn = $state('');
   let keys = $state('');
+  let repo = $state('');
   let newName = $state('');
   let newTarget = $state('');
   let newKeys = $state('');
@@ -28,9 +32,10 @@
     name = project.name;
     targetOn = project.target_on ?? '';
     keys = project.jira_keys.join(', ');
+    repo = project.repo_remote ?? '';
     error = '';
   }
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<unknown>) {
     error = '';
     busy = true;
     try { await action(); return true; }
@@ -39,7 +44,11 @@
   }
   async function save(event: SubmitEvent, project: Project) {
     event.preventDefault();
-    if (await run(() => onUpdate(project, { name, target_on: targetOn || null, jira_keys: parseJiraKeys(keys) }))) editing = null;
+    const wanted = repo.trim() || null;
+    if (await run(async () => {
+      const saved = await onUpdate(project, { name, target_on: targetOn || null, jira_keys: parseJiraKeys(keys) });
+      if (tracon && wanted !== (project.repo_remote ?? null)) await onSetRepo(saved, wanted);
+    })) editing = null;
   }
   async function create(event: SubmitEvent) {
     event.preventDefault();
@@ -67,6 +76,8 @@
             <div class="form-grid"><label>Name<input bind:value={name} maxlength="200" required /></label><label>Target date<input type="date" bind:value={targetOn} /></label></div>
             <label>Jira keys<input bind:value={keys} placeholder="APP-264, WEB-22, or a project key like APP" /></label>
             <p class="field-hint">An issue or epic key matches that issue and its children; a project key catches any remaining issue in that Jira project.</p>
+            {#if tracon}<label>Repository<input bind:value={repo} maxlength="2048" placeholder="git@github.com:org/repo.git" /></label>
+            <p class="field-hint">Where “Start in Tracon” creates work items for this project's tasks.</p>{/if}
             <div class="editor-actions"><button type="button" class="lnk" onclick={() => editing = null}>Cancel</button><button type="submit" class="btn p" disabled={busy}>Save project</button></div>
           </form>
         {:else}
@@ -77,6 +88,7 @@
                 <span>{counts[project.id] ?? 0} open</span>
                 {#if project.target_on}<span>target {dateLabel(project.target_on)}</span>{/if}
                 {#each project.jira_keys as key (key)}<span class="tag">{key}</span>{/each}
+                {#if tracon && project.repo_remote}<span class="mono repo">{project.repo_remote}</span>{/if}
               </div>
             </div>
             {#if confirming === project.id}

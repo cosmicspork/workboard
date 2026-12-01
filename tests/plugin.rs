@@ -305,3 +305,312 @@ async fn a_non_socket_is_not_replaced_and_sigterm_removes_the_socket() {
     assert!(status.success());
     assert!(!plugin.socket.exists());
 }
+
+const JIRA: &str = "jira_site = \"https://example.atlassian.net\"\n";
+const REPO: &str = "git@github.com:org/feeds.git";
+
+/// A plugin on a fake Tracon node, with ABC-2 imported from Jira and a
+/// project "Feeds" (repository `REPO`) chosen for it.
+async fn on_tracon(dir: &std::path::Path) -> (Plugin, support::NodeSeen, support::Items, Value) {
+    let node_socket = dir.join("node.sock");
+    let items = support::Items::default();
+    let seen = support::fake_node(&node_socket, support::fake_tracon(items.clone())).await;
+    let plugin = Plugin::start_with_node(dir, Some(JIRA), &node_socket).await;
+    let (status, _) = plugin.api("POST", "/api/jira/refresh", "{}").await;
+    assert_eq!(status, 200);
+    let (_, project) = plugin
+        .api("POST", "/api/projects", r#"{"name":"Feeds"}"#)
+        .await;
+    let pid = project["id"].as_str().unwrap();
+    let body = json!({ "version": 1, "repo_remote": REPO }).to_string();
+    let (status, saved) = plugin
+        .api("PUT", &format!("/api/projects/{pid}/repo"), &body)
+        .await;
+    assert_eq!(status, 200, "{saved}");
+    let (_, board) = plugin.api("GET", "/api/board", "").await;
+    let task = board["tasks"][0].clone();
+    let body =
+        json!({ "items": [{ "id": task["id"], "version": task["version"] }], "project_id": pid });
+    let (status, _) = plugin
+        .api("POST", "/api/tasks/project", &body.to_string())
+        .await;
+    assert_eq!(status, 200);
+    let (_, task) = plugin
+        .api(
+            "GET",
+            &format!("/api/tasks/{}", task["id"].as_str().unwrap()),
+            "",
+        )
+        .await;
+    (plugin, seen, items, task)
+}
+
+fn calls(seen: &support::NodeSeen, method: &str) -> Vec<Value> {
+    seen.requests()
+        .into_iter()
+        .filter(|(_, r)| r["method"] == method)
+        .map(|(_, r)| r["params"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn start_in_tracon_creates_one_item_and_follows_its_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plugin, seen, items, task) = on_tracon(dir.path()).await;
+    let id = task["id"].as_str().unwrap();
+    let (_, board) = plugin.api("GET", "/api/board", "").await;
+    assert_eq!(board["tracon"]["available"], true);
+
+    let (status, started) = plugin
+        .api("POST", &format!("/api/tasks/{id}/tracon/start"), "{}")
+        .await;
+    assert_eq!(status, 200, "{started}");
+    let link = &started["tracon"];
+    assert_eq!(link["stage"], "ready");
+    assert_eq!(link["created"], true);
+    assert_eq!(
+        started["version"], task["version"],
+        "the task's own fields are untouched"
+    );
+    let work_id = link["work_id"].as_str().unwrap().to_string();
+
+    // The description was read through jira-review, read-only.
+    let issue = calls(&seen, "tools/call")
+        .into_iter()
+        .find(|p| p["name"] == "jira-review__issue")
+        .unwrap();
+    assert_eq!(issue["arguments"], json!({ "key": "ABC-2" }));
+    let created = calls(&seen, "work/create");
+    assert_eq!(created.len(), 1);
+    let create = &created[0];
+    assert_eq!(create["title"], "ABC-2: A summary");
+    assert_eq!(create["project"], REPO);
+    assert_eq!(create["origin_ref"], id);
+    assert!(create.get("origin_plugin").is_none());
+    let body = create["body"].as_str().unwrap();
+    assert!(
+        body.contains("[ABC-2](https://example.atlassian.net/browse/ABC-2)"),
+        "{body}"
+    );
+    assert!(body.contains("Rotate the SIS feed credentials."), "{body}");
+
+    // Starting twice is refused: the task already has an item.
+    let (status, again) = plugin
+        .api("POST", &format!("/api/tasks/{id}/tracon/start"), "{}")
+        .await;
+    assert_eq!(status, 400, "{again}");
+    assert!(again["message"].as_str().unwrap().contains(&work_id));
+    assert_eq!(calls(&seen, "work/create").len(), 1);
+
+    // Claim (planning, then executing), publish, merge: each shows after a refresh.
+    let step = async |change: &dyn Fn(&mut Value), stage: &str| {
+        change(items.lock().unwrap().get_mut(&work_id).unwrap());
+        let (status, sync) = plugin.api("POST", "/api/tracon/refresh", "{}").await;
+        assert_eq!(status, 200, "{sync}");
+        assert_eq!(sync["error_code"], Value::Null, "{sync}");
+        let (_, task) = plugin.api("GET", &format!("/api/tasks/{id}"), "").await;
+        assert_eq!(task["tracon"]["stage"], stage, "{task}");
+        task
+    };
+    step(
+        &|i| {
+            i["state"] = json!("in_session");
+            i["holder"] = json!("s-1");
+            i["sessions"] = json!([{ "id": "s-1", "phase": "plan", "state": "running" }]);
+        },
+        "planning",
+    )
+    .await;
+    step(
+        &|i| {
+            i["holder"] = json!("s-2");
+            i["sessions"] =
+                json!([{ "id": "s-1", "phase": "plan" }, { "id": "s-2", "phase": "execute" }]);
+        },
+        "executing",
+    )
+    .await;
+    let task = step(
+        &|i| {
+            i["change"] =
+                json!({ "url": "https://github.com/org/feeds/pull/7", "state": "published" });
+        },
+        "published",
+    )
+    .await;
+    assert_eq!(
+        task["tracon"]["change_url"],
+        "https://github.com/org/feeds/pull/7"
+    );
+    step(
+        &|i| {
+            i["state"] = json!("closed");
+            i["holder"] = Value::Null;
+            i["change"]["state"] = json!("merged");
+        },
+        "merged",
+    )
+    .await;
+    // Task state is never changed automatically.
+    let (_, task) = plugin.api("GET", &format!("/api/tasks/{id}"), "").await;
+    assert_eq!(task["state"], "inbox");
+    let (_, board) = plugin.api("GET", "/api/board?tracon=merged_open", "").await;
+    assert_eq!(board["tasks"].as_array().unwrap().len(), 1);
+
+    // Unlinking clears only Workboard's link; the item is left alone.
+    let body = json!({ "work_id": work_id }).to_string();
+    let (status, unlinked) = plugin
+        .api("POST", &format!("/api/tasks/{id}/tracon/unlink"), &body)
+        .await;
+    assert_eq!(status, 200, "{unlinked}");
+    assert_eq!(unlinked["tracon"], Value::Null);
+    assert!(items.lock().unwrap().contains_key(&work_id));
+    let (_, board) = plugin.api("GET", "/api/board?tracon=linked", "").await;
+    assert!(board["tasks"].as_array().unwrap().is_empty());
+
+    // Nothing anywhere wrote to Jira.
+    for params in calls(&seen, "tools/call") {
+        assert!(
+            ["jira-review__search", "jira-review__issue"]
+                .contains(&params["name"].as_str().unwrap()),
+            "{params}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn linking_an_existing_item_checks_it_and_a_deleted_item_keeps_its_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let (plugin, seen, items, task) = on_tracon(dir.path()).await;
+    let id = task["id"].as_str().unwrap();
+    let link = |work_id: &str| json!({ "work_id": work_id }).to_string();
+
+    let (status, missing) = plugin
+        .api(
+            "POST",
+            &format!("/api/tasks/{id}/tracon/link"),
+            &link("abcdef"),
+        )
+        .await;
+    assert_eq!(status, 404, "{missing}");
+    assert_eq!(missing["error"], "tracon_not_found");
+
+    // An item an operator made, found by a prefix of its id.
+    items.lock().unwrap().insert(
+        "77aa00bbcc".into(),
+        json!({ "id": "77aa00bbcc", "title": "Made by hand", "state": "blocked", "holder": null }),
+    );
+    let (status, linked) = plugin
+        .api(
+            "POST",
+            &format!("/api/tasks/{id}/tracon/link"),
+            &link("77aa00"),
+        )
+        .await;
+    assert_eq!(status, 200, "{linked}");
+    assert_eq!(linked["tracon"]["work_id"], "77aa00bbcc");
+    assert_eq!(linked["tracon"]["created"], false);
+    assert_eq!(linked["tracon"]["stage"], "blocked");
+
+    // Another task can't take the same item.
+    let (_, other) = plugin
+        .api("POST", "/api/tasks", r#"{"title":"Other"}"#)
+        .await;
+    let other_id = other["id"].as_str().unwrap();
+    let (status, taken) = plugin
+        .api(
+            "POST",
+            &format!("/api/tasks/{other_id}/tracon/link"),
+            &link("77aa00bbcc"),
+        )
+        .await;
+    assert_eq!(status, 400, "{taken}");
+
+    // An item this plugin didn't create is refreshed with work/show, not
+    // work/list; one Tracon no longer has stays linked, marked deleted.
+    items.lock().unwrap().clear();
+    let before = calls(&seen, "work/list").len();
+    let (status, _) = plugin.api("POST", "/api/tracon/refresh", "{}").await;
+    assert_eq!(status, 200);
+    assert_eq!(calls(&seen, "work/list").len(), before);
+    let (_, task) = plugin.api("GET", &format!("/api/tasks/{id}"), "").await;
+    assert_eq!(task["tracon"]["stage"], "deleted");
+    assert_eq!(task["tracon"]["title"], "Made by hand");
+}
+
+#[tokio::test]
+async fn an_agent_starts_a_task_in_tracon_only_on_an_approved_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut plugin, seen, _items, task) = on_tracon(dir.path()).await;
+    let args = json!({ "id": task["id"] });
+    let preview = plugin
+        .tool_with(
+            "tracon/preview",
+            "task_tracon_start",
+            args.clone(),
+            None,
+            None,
+        )
+        .await;
+    let shown = &preview["result"];
+    assert_eq!(
+        shown["summary"], "start ABC-2 “A summary” in Tracon",
+        "{preview}"
+    );
+    let body = shown["body"].as_str().unwrap();
+    assert!(body.contains(REPO), "{body}");
+    assert!(body.contains("ABC-2: A summary"), "{body}");
+    let token = shown["token"].as_str().unwrap().to_string();
+    assert!(
+        calls(&seen, "work/create").is_empty(),
+        "a preview creates nothing"
+    );
+
+    let refused = plugin
+        .tool_with("tools/call", "task_tracon_start", args.clone(), None, None)
+        .await;
+    assert!(refused["error"].is_object(), "{refused}");
+    assert!(calls(&seen, "work/create").is_empty());
+
+    let answer = plugin
+        .tool_with(
+            "tools/call",
+            "task_tracon_start",
+            args.clone(),
+            Some("ap-1"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(answer["result"]["isError"], false, "{answer}");
+    assert_eq!(calls(&seen, "work/create").len(), 1);
+    // The same card again finds the task linked since: stale, nothing created.
+    let again = plugin
+        .tool_with(
+            "tools/call",
+            "task_tracon_start",
+            args,
+            Some("ap-2"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(again["error"]["data"]["stale"], true, "{again}");
+    assert_eq!(calls(&seen, "work/create").len(), 1);
+}
+
+#[tokio::test]
+async fn without_a_node_socket_the_tracon_routes_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = Plugin::start(dir.path(), None).await;
+    let (_, board) = plugin.api("GET", "/api/board", "").await;
+    assert_eq!(board["tracon"]["available"], false);
+    let (_, task) = plugin
+        .api("POST", "/api/tasks", r#"{"title":"Local"}"#)
+        .await;
+    let id = task["id"].as_str().unwrap();
+    let body = json!({ "repo_remote": REPO }).to_string();
+    let (status, answer) = plugin
+        .api("POST", &format!("/api/tasks/{id}/tracon/start"), &body)
+        .await;
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(answer["error"], "tracon_needs_plugin_mode");
+}
