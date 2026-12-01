@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/cosmicspork/workboard/compare/v0.6.0...v0.7.0) (2026-12-01)
+
+
+### Features
+
+* follow linked Tracon work items live with events/subscribe ([#23](https://github.com/cosmicspork/workboard/issues/23)) ([9ff16da](https://github.com/cosmicspork/workboard/commit/9ff16daef6c7e200ae1bd83551df585452c56051))
+* link tasks to Tracon work items and start one from a task ([#22](https://github.com/cosmicspork/workboard/issues/22)) ([b51d11c](https://github.com/cosmicspork/workboard/commit/b51d11c5c67e5688842208993061df862dcfe455))
+
+
+### Bug Fixes
+
+* ship the fonts' licence texts with the built page ([#18](https://github.com/cosmicspork/workboard/issues/18)) ([22cbaad](https://github.com/cosmicspork/workboard/commit/22cbaad83c5c9f5d1677d2c6af8f2dcfac5ecf3e))
+
 ## [0.6.0](https://github.com/cosmicspork/workboard/compare/v0.5.0...v0.6.0) (2026-11-29)
 
 
