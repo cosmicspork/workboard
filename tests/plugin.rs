@@ -403,7 +403,7 @@ async fn start_in_tracon_creates_one_item_and_follows_its_stage() {
     assert_eq!(calls(&seen, "work/create").len(), 1);
 
     // Claim (planning, then executing), publish, merge: each shows after a refresh.
-    let mut step = async |change: &dyn Fn(&mut Value), stage: &str| {
+    let step = async |change: &dyn Fn(&mut Value), stage: &str| {
         change(items.lock().unwrap().get_mut(&work_id).unwrap());
         let (status, sync) = plugin.api("POST", "/api/tracon/refresh", "{}").await;
         assert_eq!(status, 200, "{sync}");
