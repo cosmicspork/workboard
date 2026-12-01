@@ -36,6 +36,28 @@ export interface Task {
   project_source: 'manual' | 'jira' | null;
   tags: string[];
   jira_tags: string[];
+  tracon: TraconLink | null;
+}
+export type Stage = 'ready' | 'blocked' | 'planning' | 'executing' | 'published' | 'merged' | 'closed' | 'deleted';
+/** A task's Tracon work item, as Workboard last saw it. */
+export interface TraconLink {
+  work_id: string;
+  created: boolean;
+  stage: Stage;
+  title: string | null;
+  state: string | null;
+  change_state: string | null;
+  change_url: string | null;
+  holder: string | null;
+  phase: string | null;
+  synced_at: string | null;
+}
+export interface TraconSync {
+  available: boolean;
+  last_attempt_at: string | null;
+  last_success_at: string | null;
+  error_code: string | null;
+  error_message: string | null;
 }
 export interface Project {
   id: string;
@@ -46,6 +68,7 @@ export interface Project {
   created_at: string;
   updated_at: string;
   version: number;
+  repo_remote: string | null;
 }
 export interface Sync {
   site: string | null;
@@ -58,7 +81,7 @@ export interface Sync {
   done_count: number;
   refresh_in_progress: boolean;
 }
-export interface Board { local_date: string; projects: Project[]; tasks: Task[]; sync: Sync }
+export interface Board { local_date: string; projects: Project[]; tasks: Task[]; sync: Sync; tracon: TraconSync }
 export interface CreateTask { title: string; next_action?: string; notes?: string; links?: Link[]; project_id?: string | null; tags?: string[] }
 export interface UpdateTask {
   version: number;
@@ -111,7 +134,17 @@ export const api = {
   createProject: (input: ProjectInput) => request<Project>('api/projects', { method: 'POST', body: JSON.stringify(input) }),
   updateProject: (id: string, version: number, input: ProjectInput) => request<Project>(`api/projects/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify({ version, ...input }) }),
   orderProjects: (ids: string[]) => request<Project[]>('api/projects/order', { method: 'POST', body: JSON.stringify({ ids }) }),
-  deleteProject: (id: string, version: number) => request<void>(`api/projects/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({ version }) })
+  deleteProject: (id: string, version: number) => request<void>(`api/projects/${encodeURIComponent(id)}`, { method: 'DELETE', body: JSON.stringify({ version }) }),
+  setProjectRepo: (id: string, version: number, repo_remote: string | null) => request<Project>(`api/projects/${encodeURIComponent(id)}/repo`, { method: 'PUT', body: JSON.stringify({ version, repo_remote }) }),
+  traconStart: (id: string, repo_remote: string | null, save_to_project: boolean) => request<Task>(`api/tasks/${encodeURIComponent(id)}/tracon/start`, { method: 'POST', body: JSON.stringify({ repo_remote, save_to_project }) }),
+  traconLink: (id: string, work_id: string) => request<Task>(`api/tasks/${encodeURIComponent(id)}/tracon/link`, { method: 'POST', body: JSON.stringify({ work_id }) }),
+  traconUnlink: (id: string, work_id: string) => request<Task>(`api/tasks/${encodeURIComponent(id)}/tracon/unlink`, { method: 'POST', body: JSON.stringify({ work_id }) }),
+  traconRefresh: () => request<TraconSync>('api/tracon/refresh', { method: 'POST', body: '{}' })
+};
+
+export const stageLabels: Record<Stage, string> = {
+  ready: 'Ready', blocked: 'Blocked', planning: 'Planning', executing: 'Executing',
+  published: 'Published', merged: 'Merged', closed: 'Closed', deleted: 'Deleted in Tracon'
 };
 
 export function refreshErrorText(code: string | null): string {

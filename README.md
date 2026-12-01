@@ -49,6 +49,24 @@ A refresh calls the [jira-review](https://github.com/cosmicspork/jira-review) pl
 - The node decides the call by its signed policy and jira-review's `[[plugin]]` entry, like any call, but a call from a plugin is never held for a card: one that would be asked is refused. The shipped working agreements (bundle v26 and later) allow `jira-review__search` by name, so it runs with no configuration. On a node whose bundle does not, add `allow = ["search"]` to the `[[plugin]]` entry for `jira-review` in `node.toml`.
 - A refusal or failure leaves the board as it was, shows the reason's kind on the page, and logs the node's full answer to the plugin log (`tracon plugin logs workboard`). The node logs the call on the channel under `plugin:workboard`.
 
+### Tracon work items
+
+Under Tracon, a task can be taken through the whole change from the board: prioritize it here, start it in Tracon, and see where it stands. Tracon stays unaware of Workboard; Workboard owns the link, and Jira stays read-only. The manifest names the node methods `work/create`, `work/show` and `work/list` for this (a node new enough to serve them, from cosmicspork/tracon#1238; working agreements bundle v30 and later allow them for plugins).
+
+| Fact | Owner |
+|---|---|
+| Ticket scope and status | Jira (read-only snapshot) |
+| Order, next action, Today, review date, task state | Workboard |
+| Plan, execution, publication, merge | The Tracon work item |
+| Title and body | Copied once when the item is created, then Tracon's |
+
+- **Start in Tracon** (in the task editor) creates one item in a repository's project: the task's project's **Repository** (set under Projects), or a remote URL entered there, optionally saved to the project. The item is titled `<KEY>: <summary>` for a Jira task (the task's title otherwise), and its body has the Jira link, the description read with jira-review's `issue` through the node, and the task's next action and notes. Its `origin_ref` is the task's id. Starting a task that has an item is refused.
+- **Link** an existing item by its id instead (checked with `work/show`), and **Unlink** to forget it: unlinking clears only Workboard's link and leaves the item alone.
+- Each linked task shows a stage badge: Ready, Blocked, Planning, Executing, Published (linking the change), Merged, Closed, or Deleted in Tracon. The filters **In Tracon** and **Merged, not done** find them. Task state is never changed automatically: close the task here when you are done.
+- Linked items refresh when the page loads and with **Refresh Jira**: one `work/list { origin: "self" }` for the items Workboard created, and `work/show` for the rest. The sidebar shows the last refresh.
+
+Without `--node-socket` (standalone, or an older node), the Tracon controls are hidden and the Tracon routes answer `tracon_needs_plugin_mode`.
+
 To move an existing standalone board into an instance, stop both, then copy `~/.local/share/workboard/workboard.sqlite3` and any `-wal`/`-shm` sidecars into the instance's `<data>` directory under the same names. Keep the files private (0600).
 
 Links that open in a new tab (Jira keys, task links) do not open from inside Tracon's frame for now; copy them instead, or use the standalone board.
@@ -59,7 +77,7 @@ An agent reads and changes the board through the same operations as the page, as
 
 | Tool | Route | Does |
 |---|---|---|
-| `board` | `GET /api/board` | The board: projects, tasks and the last refresh. Optional filters `project` (an id, or `none`), `tag` and `state`, as query parameters or arguments. |
+| `board` | `GET /api/board` | The board: projects, tasks (with any linked Tracon item and its stage) and the last refreshes. Optional filters `project` (an id, or `none`), `tag`, `state` and `tracon` (`linked` or `merged_open`), as query parameters or arguments. |
 | `task` | `GET /api/tasks/{id}` | One task. |
 | `projects` | `GET /api/projects` | The projects in priority order. |
 | `task_create` | `POST /api/tasks` | Add a task to Inbox. |
@@ -70,10 +88,15 @@ An agent reads and changes the board through the same operations as the page, as
 | `project_update` | `PUT /api/projects/{id}` | Rename a project or change its target or Jira keys. |
 | `project_delete` | `DELETE /api/projects/{id}` | Delete a project. |
 | `project_order` | `POST /api/projects/order` | Set the projects' priority order. |
+| `project_set_repo` | `PUT /api/projects/{id}/repo` | Set or clear a project's repository for "Start in Tracon". |
+| `task_tracon_start` | `POST /api/tasks/{id}/tracon/start` | Create a Tracon work item for a task and link it. Under Tracon only. |
+| `task_tracon_link` | `POST /api/tasks/{id}/tracon/link` | Link a task to an existing Tracon work item. Under Tracon only. |
+| `task_tracon_unlink` | `POST /api/tasks/{id}/tracon/unlink` | Forget a task's Tracon work item; the item is left alone. |
 
 A tool's arguments are the route's path parameters plus its JSON body (or its query string, for a `GET`): `PUT /api/tasks/{id}` with `{"version": 3, ...}` is `task_update` with `{"id": "...", "version": 3, ...}`. Two things are on one side only, on purpose (`ops::HTTP_ONLY`, `ops::TOOL_ONLY`):
 
 - `POST /api/jira/refresh` is not a tool. A refresh reads Jira as Workboard itself: under Tracon it calls jira-review's `search` as this plugin, a call the node never holds for a card, and standalone it runs jira-review with your own credential. A refresh as a tool would let an agent borrow that access. An agent that wants fresh Jira facts calls jira-review's `search` under its own policy.
+- `POST /api/tracon/refresh` is not a tool either, for the same reason: it reads the linked items as Workboard. An agent reads them with Tracon's own work tools.
 - `proposal_status` is a tool of the standalone `mcp` mode only, for hearing what the person decided in `workboard review`.
 
 Under Tracon (`serve --socket`), the tools are `workboard__board` and so on:

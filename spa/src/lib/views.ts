@@ -29,7 +29,9 @@ export function laneTasks(tasks: Task[], state: State): Task[] {
   return selected.sort(byCreated);
 }
 
-export interface Filter { query: string; projectId: string; tags: string[] }
+/** `linked`: tasks in Tracon. `merged_open`: their change merged, the task not done yet. */
+export type TraconFilter = '' | 'linked' | 'merged_open';
+export interface Filter { query: string; projectId: string; tags: string[]; tracon: TraconFilter }
 export interface ProjectGroup { project: Project | null; tasks: Task[] }
 
 export const UNASSIGNED = 'unassigned';
@@ -45,6 +47,8 @@ export function filterTasks(tasks: Task[], filter: Filter): Task[] {
     if (needle && ![task.title, task.next_action, task.notes, task.jira?.key ?? '', ...tags].some(value => value.toLocaleLowerCase().includes(needle))) return false;
     if (filter.projectId === UNASSIGNED && task.effective_project_id !== null) return false;
     if (filter.projectId && filter.projectId !== UNASSIGNED && task.effective_project_id !== filter.projectId) return false;
+    if (filter.tracon === 'linked' && !task.tracon) return false;
+    if (filter.tracon === 'merged_open' && !(task.tracon?.stage === 'merged' && task.state !== 'done')) return false;
     return filter.tags.every(tag => tags.includes(tag));
   });
 }

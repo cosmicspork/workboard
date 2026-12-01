@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import type { Project, Task } from './api';
+import type { Project, Stage, Task, TraconLink } from './api';
 import { filterTasks, groupByProject, isReviewDue, knownTags, openCountsByProject, parseTags, reviewDueTasks, todayTasks, UNASSIGNED } from './views';
 
 function task(id: string, state: Task['state'], review_on: string | null, today = false): Task {
@@ -7,7 +7,7 @@ function task(id: string, state: Task['state'], review_on: string | null, today 
     id, jira_issue_id: null, title_override: id, title: id, next_action: '', notes: '', state, today,
     waiting_for: null, review_on, links: [], created_at: `2026-01-0${id === 'first' ? 1 : 2}T00:00:00Z`,
     updated_at: '', version: 1, jira: null, project_id: null, effective_project_id: null, project_source: null,
-    tags: [], jira_tags: []
+    tags: [], jira_tags: [], tracon: null
   };
 }
 
@@ -32,7 +32,7 @@ describe('date-driven morning views', () => {
 
 
 function project(id: string, position: number): Project {
-  return { id, name: id, position, target_on: null, jira_keys: [], created_at: '', updated_at: '', version: 1 };
+  return { id, name: id, position, target_on: null, jira_keys: [], created_at: '', updated_at: '', version: 1, repo_remote: null };
 }
 function inProject(id: string, projectId: string | null, tags: string[] = [], jiraTags: string[] = []): Task {
   return { ...task(id, 'next', null), effective_project_id: projectId, tags, jira_tags: jiraTags };
@@ -54,16 +54,16 @@ describe('projects and tags', () => {
       inProject('sam', 'p', ['person:sam']),
       inProject('app', null, [], ['jira:app'])
     ];
-    expect(filterTasks(tasks, { query: '', projectId: '', tags: ['person:sam', 'jira:app'] }).map(item => item.id)).toEqual(['both']);
-    expect(filterTasks(tasks, { query: '', projectId: UNASSIGNED, tags: [] }).map(item => item.id)).toEqual(['app']);
-    expect(filterTasks(tasks, { query: '', projectId: 'p', tags: [] }).map(item => item.id)).toEqual(['both', 'sam']);
+    expect(filterTasks(tasks, { query: '', projectId: '', tags: ['person:sam', 'jira:app'], tracon: '' }).map(item => item.id)).toEqual(['both']);
+    expect(filterTasks(tasks, { query: '', projectId: UNASSIGNED, tags: [], tracon: '' }).map(item => item.id)).toEqual(['app']);
+    expect(filterTasks(tasks, { query: '', projectId: 'p', tags: [], tracon: '' }).map(item => item.id)).toEqual(['both', 'sam']);
   });
 
   test('search covers notes and tags', () => {
     const noted = { ...inProject('noted', null), notes: 'Ask about the Cribl pipeline' };
     const tagged = inProject('tagged', null, ['repo:gateway']);
-    expect(filterTasks([noted, tagged], { query: 'cribl', projectId: '', tags: [] }).map(item => item.id)).toEqual(['noted']);
-    expect(filterTasks([noted, tagged], { query: 'gateway', projectId: '', tags: [] }).map(item => item.id)).toEqual(['tagged']);
+    expect(filterTasks([noted, tagged], { query: 'cribl', projectId: '', tags: [], tracon: '' }).map(item => item.id)).toEqual(['noted']);
+    expect(filterTasks([noted, tagged], { query: 'gateway', projectId: '', tags: [], tracon: '' }).map(item => item.id)).toEqual(['tagged']);
   });
 
   test('tag parsing, known tags, and open counts', () => {
@@ -71,5 +71,23 @@ describe('projects and tags', () => {
     expect(knownTags([inProject('a', null, ['b'], ['a']), inProject('c', null, ['b'])])).toEqual(['a', 'b']);
     const done = { ...inProject('done', 'p'), state: 'done' as const };
     expect(openCountsByProject([inProject('a', 'p'), done, inProject('b', null)])).toEqual({ p: 1 });
+  });
+});
+
+describe('Tracon filters', () => {
+  const link = (stage: Stage): TraconLink => ({
+    work_id: 'abc123', created: true, stage, title: null, state: null, change_state: null,
+    change_url: null, holder: null, phase: null, synced_at: null
+  });
+  test('In Tracon keeps linked tasks; Merged, not done keeps merged items on open tasks', () => {
+    const plain = task('plain', 'next', null);
+    const ready = { ...task('ready', 'next', null), tracon: link('ready') };
+    const merged = { ...task('merged', 'next', null), tracon: link('merged') };
+    const closedOut = { ...task('closed-out', 'done', null), tracon: link('merged') };
+    const all = [plain, ready, merged, closedOut];
+    const by = (tracon: '' | 'linked' | 'merged_open') => filterTasks(all, { query: '', projectId: '', tags: [], tracon }).map(item => item.id);
+    expect(by('')).toEqual(['plain', 'ready', 'merged', 'closed-out']);
+    expect(by('linked')).toEqual(['ready', 'merged', 'closed-out']);
+    expect(by('merged_open')).toEqual(['merged']);
   });
 });

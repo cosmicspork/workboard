@@ -14,7 +14,9 @@
 //!
 //! The manifest names the node method `tools/call`, so the node also passes
 //! `--node-socket <path>`: a refresh calls `jira-review__search` there as
-//! this plugin, on this instance's channel (see `jira`).
+//! this plugin, on this instance's channel (see `jira`). The manifest also
+//! names `work/create`, `work/show` and `work/list`: starting a task in
+//! Tracon, linking one, and refreshing linked items (see `tracon`).
 
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
@@ -81,7 +83,13 @@ impl Gate {
 pub fn app(data: &Path, node_socket: Option<&Path>, token: &str) -> Result<App> {
     let config_path = data.join("plugin.toml");
     let config = PluginConfig::load(&config_path)?;
-    let store = Arc::new(Store::open(data, config.jira_site.as_ref())?);
+    let tracon = node_socket.map(|socket| crate::tracon::Node {
+        socket: socket.to_path_buf(),
+        token: token.to_owned(),
+        jira_profile: config.jira_profile.clone(),
+    });
+    let store =
+        Arc::new(Store::open(data, config.jira_site.as_ref())?.with_tracon(tracon.is_some()));
     let site = match config.jira_site {
         Some(site) => JiraSite::Configured(site),
         None => JiraSite::Missing {
@@ -100,6 +108,7 @@ pub fn app(data: &Path, node_socket: Option<&Path>, token: &str) -> Result<App> 
             profile: config.jira_profile,
         },
         refresh_in_progress: Arc::new(AtomicBool::new(false)),
+        tracon,
     })
 }
 
@@ -111,6 +120,7 @@ pub fn router(app: App, gate: Arc<Gate>) -> Router {
         refresh_in_progress: app.refresh_in_progress.clone(),
         env: gate.env.clone(),
         nonces: NonceCache::default(),
+        node: app.tracon.clone(),
     });
     http::api()
         .with_state(app)

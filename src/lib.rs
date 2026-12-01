@@ -10,3 +10,4 @@ pub mod preview;
 pub mod proposals;
 pub mod stdio;
 pub mod store;
+pub mod tracon;

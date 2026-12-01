@@ -60,6 +60,7 @@ async fn localhost_and_ipv4_are_independent_same_origin_hosts() {
             profile: None,
         },
         refresh_in_progress: Arc::new(AtomicBool::new(false)),
+        tracon: None,
     };
     let local = Local {
         origin: format!("http://127.0.0.1:{port}"),
@@ -276,4 +277,91 @@ async fn the_old_jira_channel_flag_is_gone_and_options_are_checked() {
             .unwrap();
         assert!(!out.status.success(), "{args:?}");
     }
+}
+
+#[tokio::test]
+async fn standalone_hides_tracon_and_refuses_its_routes_clearly() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = Url::parse("https://example.atlassian.net").unwrap();
+    let store = Arc::new(Store::init(dir.path(), &site).unwrap());
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = App {
+        store,
+        site: JiraSite::Configured(site),
+        jira: workboard::jira::Source::Child {
+            program: dir.path().join("no-jira-review"),
+            profile: None,
+        },
+        refresh_in_progress: Arc::new(AtomicBool::new(false)),
+        tracon: None,
+    };
+    let origin = format!("http://127.0.0.1:{port}");
+    let local = Local {
+        origin: origin.clone(),
+    };
+    let server = tokio::spawn(async move {
+        axum::serve(listener, http::router(app, local))
+            .await
+            .unwrap();
+    });
+    let host = format!("127.0.0.1:{port}");
+    let post = |path: String, body: String| {
+        let (host, origin) = (host.clone(), origin.clone());
+        async move { request(port, "POST", &host, Some(&origin), &path, &body).await }
+    };
+
+    let (status, board) = request(port, "GET", &host, None, "/api/board", "").await;
+    assert_eq!(status, 200);
+    assert_eq!(board["tracon"]["available"], false);
+
+    let (_, task) = post("/api/tasks".into(), r#"{"title":"Local"}"#.into()).await;
+    let id = task["id"].as_str().unwrap();
+    assert!(task["tracon"].is_null());
+    for (path, body) in [
+        (
+            format!("/api/tasks/{id}/tracon/start"),
+            r#"{"repo_remote":"https://github.com/org/repo.git"}"#.to_string(),
+        ),
+        (
+            format!("/api/tasks/{id}/tracon/link"),
+            r#"{"work_id":"3f2a91"}"#.to_string(),
+        ),
+        ("/api/tracon/refresh".to_string(), "{}".to_string()),
+    ] {
+        let (status, error) = post(path.clone(), body).await;
+        assert_eq!(status, 409, "{path}: {error}");
+        assert_eq!(error["error"], "tracon_needs_plugin_mode", "{path}");
+    }
+
+    // A project's repository is Workboard's own, so it saves standalone.
+    let (_, project) = post("/api/projects".into(), r#"{"name":"Feeds"}"#.into()).await;
+    assert!(project["repo_remote"].is_null());
+    let pid = project["id"].as_str().unwrap();
+    let (status, saved) = request(
+        port,
+        "PUT",
+        &host,
+        Some(&origin),
+        &format!("/api/projects/{pid}/repo"),
+        r#"{"version":1,"repo_remote":"git@github.com:org/feeds.git"}"#,
+    )
+    .await;
+    assert_eq!(status, 200, "{saved}");
+    assert_eq!(saved["repo_remote"], "git@github.com:org/feeds.git");
+    assert_eq!(saved["version"], 2);
+    let (status, error) = request(
+        port,
+        "PUT",
+        &host,
+        Some(&origin),
+        &format!("/api/projects/{pid}/repo"),
+        r#"{"version":2,"repo_remote":"not a remote"}"#,
+    )
+    .await;
+    assert_eq!(
+        (status, &error["error"]),
+        (400, &serde_json::json!("invalid_request"))
+    );
+    server.abort();
 }

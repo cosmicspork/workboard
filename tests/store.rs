@@ -474,6 +474,7 @@ fn version_one_database_migrates_without_losing_tasks() {
     assert_eq!(waiting.version, 3);
     assert!(waiting.jira.as_ref().unwrap().labels.is_empty());
     assert!(waiting.tags.is_empty());
+    assert!(waiting.tracon.is_none());
     assert_eq!(
         store.sync().unwrap().account_email.as_deref(),
         Some("user@example.test")
@@ -685,4 +686,174 @@ fn projects_reorder_update_conflict_and_delete_unassigns_tasks() {
     assert_eq!(unassigned.project_id, None);
     assert_eq!(unassigned.version, assigned[0].version + 1);
     assert_eq!(project(&store, "Fresh", &[]).position, 3);
+}
+
+fn snapshot(state: &str) -> workboard::model::Snapshot {
+    workboard::model::Snapshot {
+        title: Some("ABC-1: Rotate".into()),
+        state: Some(state.into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_tracon_link_is_one_to_one_and_leaves_the_task_version_alone() {
+    let (_dir, store) = setup();
+    let a = create(&store, "A");
+    let b = create(&store, "B");
+    assert!(a.tracon.is_none());
+    let linked = store
+        .link_tracon(
+            &a.id,
+            "3f2a91c0",
+            true,
+            &snapshot("ready"),
+            "2026-12-01T00:00:00Z",
+        )
+        .unwrap();
+    let link = linked.tracon.as_ref().unwrap();
+    assert_eq!(
+        (link.work_id.as_str(), link.created, link.stage.as_str()),
+        ("3f2a91c0", true, "ready")
+    );
+    assert_eq!(link.synced_at.as_deref(), Some("2026-12-01T00:00:00Z"));
+    assert_eq!(
+        linked.version, a.version,
+        "a link is not the task's own field"
+    );
+
+    // One item per task, and one task per item.
+    let twice = store.link_tracon(&a.id, "77aa00bb", false, &snapshot("ready"), "now");
+    assert!(matches!(twice, Err(StoreError::Invalid(m)) if m.contains("3f2a91c0")));
+    let shared = store.link_tracon(&b.id, "3f2a91c0", false, &snapshot("ready"), "now");
+    assert!(matches!(shared, Err(StoreError::Invalid(m)) if m.contains(&a.id)));
+    let bad = store.link_tracon(&b.id, "x y", false, &snapshot("ready"), "now");
+    assert!(matches!(bad, Err(StoreError::Invalid(_))));
+    assert!(matches!(
+        store.link_tracon("nope", "aaaaaa", false, &snapshot("ready"), "now"),
+        Err(StoreError::NotFound)
+    ));
+
+    // A snapshot follows the item, keyed by its id; the task's version stays.
+    let mut merged = snapshot("closed");
+    merged.change_state = Some("merged".into());
+    merged.change_url = Some("https://github.com/org/repo/pull/7".into());
+    assert!(store.update_snapshot("3f2a91c0", &merged, "later").unwrap());
+    assert!(!store.update_snapshot("unlinked", &merged, "later").unwrap());
+    let task = store.task(&a.id).unwrap();
+    assert_eq!(task.tracon.as_ref().unwrap().stage, "merged");
+    assert_eq!(task.version, a.version);
+    assert_eq!(store.snapshot_of("3f2a91c0").unwrap(), merged);
+    assert_eq!(
+        store.tracon_links().unwrap(),
+        vec![("3f2a91c0".to_string(), a.id.clone(), true)]
+    );
+
+    // Unlinking names the item it clears; anything else has moved.
+    assert!(matches!(
+        store.unlink_tracon(&a.id, "77aa00bb"),
+        Err(StoreError::Conflict)
+    ));
+    let unlinked = store.unlink_tracon(&a.id, "3f2a91c0").unwrap();
+    assert!(unlinked.tracon.is_none());
+    assert!(store.tracon_links().unwrap().is_empty());
+    // The item can be linked again, to another task.
+    store
+        .link_tracon(&b.id, "3f2a91c0", false, &snapshot("ready"), "now")
+        .unwrap();
+}
+
+#[test]
+fn a_stage_is_derived_from_the_snapshot() {
+    use workboard::model::Snapshot;
+    let stage = |s: Snapshot| s.stage();
+    let base = |state: &str| Snapshot {
+        state: Some(state.into()),
+        ..Default::default()
+    };
+    assert_eq!(stage(base("ready")), "ready");
+    assert_eq!(stage(base("blocked")), "blocked");
+    let held = |phase: Option<&str>| Snapshot {
+        holder: Some("s-1".into()),
+        phase: phase.map(str::to_owned),
+        ..base("in_session")
+    };
+    assert_eq!(stage(held(Some("plan"))), "planning");
+    assert_eq!(stage(held(Some("execute"))), "executing");
+    assert_eq!(stage(held(None)), "executing");
+    let published = Snapshot {
+        change_url: Some("https://x/pull/1".into()),
+        change_state: Some("published".into()),
+        ..held(Some("execute"))
+    };
+    assert_eq!(stage(published.clone()), "published");
+    let merged = Snapshot {
+        change_state: Some("merged".into()),
+        ..published.clone()
+    };
+    assert_eq!(stage(merged), "merged");
+    let abandoned = Snapshot {
+        change_state: Some("closed".into()),
+        ..base("closed")
+    };
+    assert_eq!(stage(abandoned), "closed");
+    assert_eq!(stage(published.deleted()), "deleted");
+
+    // From an item as work/show renders it: the holder's phase is in its
+    // sessions.
+    let item = serde_json::json!({
+        "id": "3f2a91c0", "title": "T", "state": "in_session", "holder": "s-2",
+        "sessions": [{ "id": "s-1", "phase": "execute" }, { "id": "s-2", "phase": "plan" }],
+    });
+    let s = Snapshot::from_item(&item, None);
+    assert_eq!(
+        (s.holder.as_deref(), s.phase.as_deref()),
+        (Some("s-2"), Some("plan"))
+    );
+    assert_eq!(s.stage(), "planning");
+    // work/list lists no sessions: a known phase is kept.
+    let listed = serde_json::json!({ "id": "3f2a91c0", "state": "in_session", "holder": "s-2" });
+    let s = Snapshot::from_item(&listed, Some("plan".into()));
+    assert_eq!(s.phase.as_deref(), Some("plan"));
+}
+
+#[test]
+fn a_project_repository_is_a_remote_url() {
+    let (_dir, store) = setup();
+    let p = project(&store, "Feeds", &[]);
+    assert_eq!(p.repo_remote, None);
+    for good in [
+        "https://github.com/org/repo.git",
+        "ssh://git@gitlab.example.edu/group/repo.git",
+        "git@github.com:org/repo.git",
+    ] {
+        let saved = store
+            .set_project_repo(&p.id, store.projects().unwrap()[0].version, Some(good))
+            .unwrap();
+        assert_eq!(saved.repo_remote.as_deref(), Some(good));
+    }
+    let version = store.projects().unwrap()[0].version;
+    for bad in [
+        "",
+        "repo",
+        "https://github.com",
+        "https://user:secret@github.com/org/repo.git",
+        "ftp://github.com/org/repo.git",
+        "has space:repo",
+    ] {
+        assert!(
+            matches!(
+                store.set_project_repo(&p.id, version, Some(bad)),
+                Err(StoreError::Invalid(_))
+            ),
+            "{bad:?}"
+        );
+    }
+    assert!(matches!(
+        store.set_project_repo(&p.id, version - 1, None),
+        Err(StoreError::Conflict)
+    ));
+    let cleared = store.set_project_repo(&p.id, version, None).unwrap();
+    assert_eq!(cleared.repo_remote, None);
+    assert_eq!(cleared.version, version + 1);
 }

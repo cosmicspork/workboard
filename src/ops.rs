@@ -14,11 +14,15 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use std::sync::Arc;
+
 use crate::model::{
     AssignProject, BoardQuery, CreateProject, CreateTask, NoArgs, ProjectDelete, ProjectOrder,
-    ProjectUpdate, TaskRef, TaskUpdate, TriageInput,
+    ProjectRepo, ProjectUpdate, TaskRef, TaskUpdate, TraconLinkInput, TraconStart, TraconUnlink,
+    TriageInput,
 };
 use crate::store::{Store, StoreError};
+use crate::tracon::{self, Node, TraconError};
 
 pub struct Op {
     /// The tool name, unprefixed.
@@ -83,7 +87,7 @@ macro_rules! op {
 pub const OPS: &[Op] = &[
     op!(
         "board", "GET" "/api/board" => 200, BoardQuery, false,
-        "The board: projects in priority order, tasks (each with its id, version, state, Today flag, next action, notes, tags, review date, project and the Jira facts of its issue) and the last Jira refresh. Filter by project, tag or state."
+        "The board: projects in priority order, tasks (each with its id, version, state, Today flag, next action, notes, tags, review date, project, the Jira facts of its issue and its linked Tracon work item with its stage) and the last Jira and Tracon refreshes. Filter by project, tag, state or Tracon link."
     ),
     op!(
         "task", "GET" "/api/tasks/{id}" => 200, TaskRef, false,
@@ -125,18 +129,46 @@ pub const OPS: &[Op] = &[
         "project_order", "POST" "/api/projects/order" => 200, ProjectOrder, true,
         "Set the projects' priority order. List every project once."
     ),
+    op!(
+        "project_set_repo", "PUT" "/api/projects/{id}/repo" => 200, ProjectRepo, true,
+        "Set or clear a project's repository (its remote URL): where \"Start in Tracon\" creates work items for the project's tasks."
+    ),
+    op!(
+        "task_tracon_start", "POST" "/api/tasks/{id}/tracon/start" => 200, TraconStart, true,
+        "Start a task in Tracon: create one work item in the repository's project, titled with the Jira key and summary (or the task's title), its body the Jira link, the Jira description (read through jira-review) and the task's next action and notes, and link it to the task. Refused when the task already has an item. Under Tracon only."
+    ),
+    op!(
+        "task_tracon_link", "POST" "/api/tasks/{id}/tracon/link" => 200, TraconLinkInput, true,
+        "Link a task to an existing Tracon work item by its id, checked with Tracon first. Under Tracon only."
+    ),
+    op!(
+        "task_tracon_unlink", "POST" "/api/tasks/{id}/tracon/unlink" => 200, TraconUnlink, true,
+        "Forget a task's Tracon work item. Only Workboard's link is cleared; the item stays in Tracon as it is."
+    ),
 ];
 
+/// The operations that call the Tracon node, run by [`run_with_node`].
+pub const NODE_OPS: [&str; 2] = ["task_tracon_start", "task_tracon_link"];
+
 /// HTTP routes that are deliberately not tools, each with why.
-pub const HTTP_ONLY: &[(&str, &str, &str)] = &[(
-    "POST",
-    "/api/jira/refresh",
-    "A refresh reads Jira as Workboard itself: under Tracon it calls jira-review's `search` \
-     through the node as this plugin, a call the node never holds for a card, and standalone it \
-     runs jira-review with the person's own credential. An agent's call would borrow that \
-     access. An agent that wants fresh Jira facts calls jira-review's `search` under its own \
-     policy instead.",
-)];
+pub const HTTP_ONLY: &[(&str, &str, &str)] = &[
+    (
+        "POST",
+        "/api/jira/refresh",
+        "A refresh reads Jira as Workboard itself: under Tracon it calls jira-review's `search` \
+         through the node as this plugin, a call the node never holds for a card, and standalone it \
+         runs jira-review with the person's own credential. An agent's call would borrow that \
+         access. An agent that wants fresh Jira facts calls jira-review's `search` under its own \
+         policy instead.",
+    ),
+    (
+        "POST",
+        "/api/tracon/refresh",
+        "A refresh reads the linked Tracon work items as Workboard itself, through the node's \
+         `work/list` and `work/show`, and changes only the board's copy of them. An agent reads \
+         the items with Tracon's own work tools instead, under its own policy.",
+    ),
+];
 
 /// Tools that are deliberately not HTTP routes, each with why.
 pub const TOOL_ONLY: &[(&str, &str)] = &[(
@@ -154,6 +186,7 @@ pub enum OpError {
     Unknown(String),
     BadInput(String),
     Store(StoreError),
+    Tracon(TraconError),
 }
 
 impl From<StoreError> for OpError {
@@ -168,6 +201,7 @@ impl std::fmt::Display for OpError {
             Self::Unknown(name) => write!(f, "no operation {name}"),
             Self::BadInput(message) => f.write_str(message),
             Self::Store(err) => err.fmt(f),
+            Self::Tracon(err) => err.fmt(f),
         }
     }
 }
@@ -193,6 +227,15 @@ impl OpError {
             ),
             Self::Store(StoreError::Internal(_)) => {
                 (500, "internal_error", "Local data is unavailable.".into())
+            }
+            Self::Tracon(err) => {
+                let status = match err.code {
+                    "tracon_needs_plugin_mode" => 409,
+                    "tracon_not_found" => 404,
+                    "tracon_refused" | "tracon_forbidden" => 403,
+                    _ => 502,
+                };
+                (status, err.code, err.message.clone())
             }
         }
     }
@@ -234,6 +277,13 @@ fn board(ctx: &Ctx, query: BoardQuery) -> Result<Value, OpError> {
             "state must be inbox, next, waiting, later or done".into(),
         ));
     }
+    if let Some(tracon) = query.tracon.as_deref()
+        && !["linked", "merged_open"].contains(&tracon)
+    {
+        return Err(OpError::BadInput(
+            "tracon must be linked or merged_open".into(),
+        ));
+    }
     let local_date = chrono::Local::now().date_naive().to_string();
     let mut board = ctx
         .store
@@ -250,7 +300,14 @@ fn board(ctx: &Ctx, query: BoardQuery) -> Result<Value, OpError> {
             .as_deref()
             .is_none_or(|tag| task.tags.iter().chain(&task.jira_tags).any(|t| t == tag));
         let state = query.state.as_deref().is_none_or(|s| task.state == s);
-        project && tagged && state
+        let tracon = match query.tracon.as_deref() {
+            None => true,
+            Some("linked") => task.tracon.is_some(),
+            Some(_) => {
+                task.state != "done" && task.tracon.as_ref().is_some_and(|t| t.stage == "merged")
+            }
+        };
+        project && tagged && state && tracon
     });
     out(board)
 }
@@ -285,8 +342,58 @@ pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, OpError> {
             Ok(json!({ "deleted": id }))
         }
         "project_order" => out(store.order_projects(&input::<ProjectOrder>(args)?.ids)?),
+        "project_set_repo" => {
+            let ProjectRepo {
+                id,
+                version,
+                repo_remote,
+            } = input(args)?;
+            out(store.set_project_repo(&id, version, repo_remote.as_deref())?)
+        }
+        "task_tracon_unlink" => {
+            let TraconUnlink { id, work_id } = input(args)?;
+            out(store.unlink_tracon(&id, &work_id)?)
+        }
+        // These call the node: `run_with_node`, in plugin mode only.
+        "task_tracon_start" => {
+            input::<TraconStart>(args)?;
+            Err(OpError::Tracon(tracon::needs_plugin_mode()))
+        }
+        "task_tracon_link" => {
+            input::<TraconLinkInput>(args)?;
+            Err(OpError::Tracon(tracon::needs_plugin_mode()))
+        }
         other => Err(OpError::Unknown(other.to_string())),
     }
+}
+
+/// Run operation `name` as [`run`] does, with the node at `node` for the
+/// operations that call it ([`NODE_OPS`]). Without a node those answer
+/// `tracon_needs_plugin_mode`.
+pub async fn run_with_node(
+    store: Arc<Store>,
+    refresh_in_progress: bool,
+    node: Option<&Node>,
+    name: &str,
+    args: Value,
+) -> Result<Value, OpError> {
+    if NODE_OPS.contains(&name) {
+        let node = node.ok_or_else(|| OpError::Tracon(tracon::needs_plugin_mode()))?;
+        return match name {
+            "task_tracon_start" => out(tracon::start(store, node, input(&args)?).await?),
+            _ => out(tracon::link(store, node, input(&args)?).await?),
+        };
+    }
+    let name = name.to_string();
+    tokio::task::spawn_blocking(move || {
+        let ctx = Ctx {
+            store: &store,
+            refresh_in_progress,
+        };
+        run(&ctx, &name, &args)
+    })
+    .await
+    .map_err(|e| OpError::Store(StoreError::Internal(e.to_string())))?
 }
 
 /// The tools, as `tools/list` answers them. `write_note` ends each write's

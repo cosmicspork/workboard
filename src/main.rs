@@ -183,6 +183,7 @@ async fn main() -> Result<()> {
                     profile,
                 },
                 refresh_in_progress: Arc::new(AtomicBool::new(false)),
+                tracon: None,
             };
             let local = Local { origin };
             println!(

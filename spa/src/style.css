@@ -152,3 +152,17 @@ legend { font-size: 12.5px; color: var(--dim); padding: 0; margin-bottom: 6px; }
 }
 label.toggle { flex-direction: row; }
 fieldset > .lnk { align-self: flex-start; }
+
+/* Tracon: a linked work item's stage on its task. Running work is the
+   accent, merged is green, gone is red; the rest stay quiet. */
+.stage-badge { font: 11px var(--mono); padding: 1px 6px; border-radius: 3px; background: var(--wash-dim); color: var(--ink2); text-decoration: none; }
+.stage-badge.planning, .stage-badge.executing, .stage-badge.published { background: var(--wash-run); color: var(--acc); }
+.stage-badge.merged { background: var(--wash-ok); color: var(--ok); }
+.stage-badge.deleted { background: var(--wash-crit); color: var(--crit); }
+a.stage-badge:hover { text-decoration: underline; }
+.tracon-status { margin-top: 0; border-top: 0; padding-top: 10px; }
+.sync-dot.failed { background: var(--crit); }
+.repo { color: var(--ink2); font-size: 11.5px; overflow-wrap: anywhere; }
+.tracon-panel { border-top: 1px solid var(--rule); padding-top: 12px; display: grid; gap: 8px; }
+.tracon-panel h3 { margin: 0; font-size: 13px; }
+.tracon-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
