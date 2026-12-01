@@ -51,7 +51,7 @@ A refresh calls the [jira-review](https://github.com/cosmicspork/jira-review) pl
 
 ### Tracon work items
 
-Under Tracon, a task can be taken through the whole change from the board: prioritize it here, start it in Tracon, and see where it stands. Tracon stays unaware of Workboard; Workboard owns the link, and Jira stays read-only. The manifest names the node methods `work/create`, `work/show` and `work/list` for this (a node new enough to serve them, from cosmicspork/tracon#1238; working agreements bundle v30 and later allow them for plugins).
+Under Tracon, a task can be taken through the whole change from the board: prioritize it here, start it in Tracon, and see where it stands. Tracon stays unaware of Workboard; Workboard owns the link, and Jira stays read-only. The manifest names the node methods `work/create`, `work/show`, `work/list` and `events/subscribe` for this (a node new enough to serve them, from cosmicspork/tracon#1238 and #1239; working agreements bundle v31 and later allow all four for plugins).
 
 | Fact | Owner |
 |---|---|
@@ -63,7 +63,8 @@ Under Tracon, a task can be taken through the whole change from the board: prior
 - **Start in Tracon** (in the task editor) creates one item in a repository's project: the task's project's **Repository** (set under Projects), or a remote URL entered there, optionally saved to the project. The item is titled `<KEY>: <summary>` for a Jira task (the task's title otherwise), and its body has the Jira link, the description read with jira-review's `issue` through the node, and the task's next action and notes. Its `origin_ref` is the task's id. Starting a task that has an item is refused.
 - **Link** an existing item by its id instead (checked with `work/show`), and **Unlink** to forget it: unlinking clears only Workboard's link and leaves the item alone.
 - Each linked task shows a stage badge: Ready, Blocked, Planning, Executing, Published (linking the change), Merged, Closed, or Deleted in Tracon. The filters **In Tracon** and **Merged, not done** find them. Task state is never changed automatically: close the task here when you are done.
-- Linked items refresh when the page loads and with **Refresh Jira**: one `work/list { origin: "self" }` for the items Workboard created, and `work/show` for the rest. The sidebar shows the last refresh.
+- The items Workboard created follow live: in plugin mode a background task loops on `events/subscribe { topics: ["work"] }`, so a claim, publish or merge moves the badge on an open page within seconds (the page polls a cheap change counter, `GET /api/tracon/changes`, and reloads the board when it moves). The cursor is kept in the database after each batch, so a restart of the plugin or the node carries on without a gap; an expired cursor resyncs with `work/list { origin: "self" }` and carries on. Transport errors back off from 1 s to 60 s.
+- Items linked by id that Workboard didn't create don't arrive as events: they refresh with `work/show` when the page loads and with **Refresh Jira**. On a node that refuses `events/subscribe` (older, or a policy that denies it), every linked item refreshes that way instead, with `work/list` for the ones Workboard created, and the sidebar says live updates are unavailable.
 
 Without `--node-socket` (standalone, or an older node), the Tracon controls are hidden and the Tracon routes answer `tracon_needs_plugin_mode`.
 
@@ -96,7 +97,7 @@ An agent reads and changes the board through the same operations as the page, as
 A tool's arguments are the route's path parameters plus its JSON body (or its query string, for a `GET`): `PUT /api/tasks/{id}` with `{"version": 3, ...}` is `task_update` with `{"id": "...", "version": 3, ...}`. Two things are on one side only, on purpose (`ops::HTTP_ONLY`, `ops::TOOL_ONLY`):
 
 - `POST /api/jira/refresh` is not a tool. A refresh reads Jira as Workboard itself: under Tracon it calls jira-review's `search` as this plugin, a call the node never holds for a card, and standalone it runs jira-review with your own credential. A refresh as a tool would let an agent borrow that access. An agent that wants fresh Jira facts calls jira-review's `search` under its own policy.
-- `POST /api/tracon/refresh` is not a tool either, for the same reason: it reads the linked items as Workboard. An agent reads them with Tracon's own work tools.
+- `POST /api/tracon/refresh` is not a tool either, for the same reason: it reads the linked items as Workboard. An agent reads them with Tracon's own work tools. Nor is `GET /api/tracon/changes`, the page's change counter, which carries no board data.
 - `proposal_status` is a tool of the standalone `mcp` mode only, for hearing what the person decided in `workboard review`.
 
 Under Tracon (`serve --socket`), the tools are `workboard__board` and so on:

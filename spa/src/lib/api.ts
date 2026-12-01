@@ -58,7 +58,11 @@ export interface TraconSync {
   last_success_at: string | null;
   error_code: string | null;
   error_message: string | null;
+  /** Following Tracon's events: live, retrying, unsupported, or not started. */
+  following: 'live' | 'retrying' | 'unsupported' | null;
+  follow_error: string | null;
 }
+export interface TraconChanges { version: number; following: TraconSync['following'] }
 export interface Project {
   id: string;
   name: string;
@@ -139,7 +143,8 @@ export const api = {
   traconStart: (id: string, repo_remote: string | null, save_to_project: boolean) => request<Task>(`api/tasks/${encodeURIComponent(id)}/tracon/start`, { method: 'POST', body: JSON.stringify({ repo_remote, save_to_project }) }),
   traconLink: (id: string, work_id: string) => request<Task>(`api/tasks/${encodeURIComponent(id)}/tracon/link`, { method: 'POST', body: JSON.stringify({ work_id }) }),
   traconUnlink: (id: string, work_id: string) => request<Task>(`api/tasks/${encodeURIComponent(id)}/tracon/unlink`, { method: 'POST', body: JSON.stringify({ work_id }) }),
-  traconRefresh: () => request<TraconSync>('api/tracon/refresh', { method: 'POST', body: '{}' })
+  traconRefresh: () => request<TraconSync>('api/tracon/refresh', { method: 'POST', body: '{}' }),
+  traconChanges: () => request<TraconChanges>('api/tracon/changes')
 };
 
 export const stageLabels: Record<Stage, string> = {

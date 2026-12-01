@@ -335,6 +335,11 @@ pub struct TraconSync {
     pub last_success_at: Option<String>,
     pub error_code: Option<String>,
     pub error_message: Option<String>,
+    /// Following Tracon's `events/subscribe`: `live`, `retrying` (see
+    /// `follow_error`), `unsupported` (the node refused it, so linked items
+    /// refresh on load and with Refresh Jira), or null before it starts.
+    pub following: Option<String>,
+    pub follow_error: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]

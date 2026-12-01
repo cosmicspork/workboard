@@ -5,7 +5,7 @@ contract = 1
 exec = ["bin/workboard", "serve"]
 # A Jira refresh calls jira-review__search through the node as this plugin.
 # Naming a node method also makes the node append --node-socket <path>.
-node_methods = ["tools/call", "work/create", "work/show", "work/list"]
+node_methods = ["tools/call", "work/create", "work/show", "work/list", "events/subscribe"]
 
 # The node serves ui/ (the built SPA) itself and forwards the SPA's api/...
 # requests to this plugin as the operator.

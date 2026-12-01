@@ -857,3 +857,40 @@ fn a_project_repository_is_a_remote_url() {
     assert_eq!(cleared.repo_remote, None);
     assert_eq!(cleared.version, version + 1);
 }
+
+#[test]
+fn the_event_cursor_and_follow_state_persist_and_changes_are_counted() {
+    let (dir, store) = setup();
+    let store = store.with_tracon(true);
+    assert_eq!(store.events_cursor().unwrap(), None);
+    store.set_events_cursor(Some("n.7")).unwrap();
+    store.set_following("live", None).unwrap();
+    assert!(store.following_live());
+    let task = create(&store, "A");
+    let before = store.tracon_changes();
+    store
+        .link_tracon(&task.id, "3f2a91c0", true, &snapshot("ready"), "now")
+        .unwrap();
+    assert_eq!(store.tracon_changes(), before + 1);
+    // The same snapshot again is no change.
+    store
+        .update_snapshot("3f2a91c0", &snapshot("ready"), "later")
+        .unwrap();
+    assert_eq!(store.tracon_changes(), before + 1);
+    store
+        .update_snapshot("3f2a91c0", &snapshot("closed"), "later")
+        .unwrap();
+    assert_eq!(store.tracon_changes(), before + 2);
+    drop(store);
+    let store = Store::init(
+        dir.path(),
+        &Url::parse("https://example.atlassian.net").unwrap(),
+    )
+    .unwrap()
+    .with_tracon(true);
+    assert_eq!(store.events_cursor().unwrap().as_deref(), Some("n.7"));
+    assert_eq!(
+        store.tracon_sync().unwrap().following.as_deref(),
+        Some("live")
+    );
+}

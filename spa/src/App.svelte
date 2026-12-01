@@ -139,6 +139,24 @@
     try { await api.traconRefresh(); } catch { /* the board carries the outcome */ }
     await loadBoard();
   }
+  /** The last change counter seen; a move means a linked item changed. */
+  let traconVersion: number | null = null;
+  async function pollTracon() {
+    if (!board?.tracon.available || document.visibilityState !== 'visible') return;
+    try {
+      const changes = await api.traconChanges();
+      if (traconVersion !== null && changes.version !== traconVersion) await loadBoard();
+      traconVersion = changes.version;
+    } catch { /* the next poll tries again */ }
+  }
+  function traconStatus(): string {
+    const t = board?.tracon;
+    if (!t) return '';
+    if (t.following === 'live') return 'Live';
+    if (t.following === 'retrying') return 'Reconnecting to Tracon…';
+    if (t.following === 'unsupported') return t.last_success_at ? `Refreshed ${new Date(t.last_success_at).toLocaleString()}; this node has no live updates` : 'This node has no live updates; refreshed on load';
+    return t.last_success_at ? `Updated ${new Date(t.last_success_at).toLocaleString()}` : 'Not refreshed yet';
+  }
   async function refreshJira() {
     refreshBusy = true;
     try { await api.refresh(); }
@@ -177,7 +195,10 @@
     window.addEventListener('focus', refreshOnFocus);
     document.addEventListener('visibilitychange', refreshOnFocus);
     const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void loadBoard(); }, 60_000);
+    // Linked Tracon items change under the board: a cheap counter says when to reload.
+    const traconTimer = window.setInterval(() => void pollTracon(), 3_000);
     return () => {
+      window.clearInterval(traconTimer);
       window.removeEventListener('hashchange', readHash);
       window.removeEventListener('focus', refreshOnFocus);
       document.removeEventListener('visibilitychange', refreshOnFocus);
@@ -200,7 +221,7 @@
       {/each}
     </nav>
     <div class="sidebar-bottom"><span class="sync-dot" class:syncing={board?.sync.refresh_in_progress || refreshBusy}></span><div><strong>Jira snapshot</strong><small>{board?.sync.last_success_at ? `Updated ${new Date(board.sync.last_success_at).toLocaleString()}` : 'Never refreshed'}</small></div></div>
-    {#if board?.tracon.available}<div class="sidebar-bottom tracon-status"><span class="sync-dot" class:failed={Boolean(board.tracon.error_code)}></span><div><strong>Tracon items</strong><small>{board.tracon.error_code ? 'Last refresh failed' : board.tracon.last_success_at ? `Updated ${new Date(board.tracon.last_success_at).toLocaleString()}` : 'Not refreshed yet'}</small></div></div>{/if}
+    {#if board?.tracon.available}<div class="sidebar-bottom tracon-status"><span class="sync-dot" class:live={board.tracon.following === 'live'} class:failed={Boolean(board.tracon.error_code) || board.tracon.following === 'retrying'}></span><div><strong>Tracon items</strong><small title={board.tracon.follow_error ?? undefined}>{board.tracon.error_code ? 'Last refresh failed' : traconStatus()}</small></div></div>{/if}
   </aside>
 
   <main class="main-content">

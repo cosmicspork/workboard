@@ -20,6 +20,9 @@ pub struct Store {
     /// Started by a Tracon node with its socket, so the board can start,
     /// link and refresh Tracon work items.
     tracon: bool,
+    /// Counts changes to linked items' snapshots and links in this process,
+    /// so an open page can tell cheaply that it should reload.
+    changes: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug)]
@@ -55,6 +58,7 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE jira_issues(id TEXT PRIMARY KEY,key TEXT NOT NULL,summary TEXT NOT NULL,status_name TEXT NOT NULL,status_category TEXT NOT NULL CHECK(status_category IN ('new','indeterminate','done')),priority TEXT,issue_type TEXT,last_seen_at TEXT NOT NULL,present_in_latest INTEGER NOT NULL CHECK(present_in_latest IN (0,1))); CREATE TABLE tasks(id TEXT PRIMARY KEY,jira_issue_id TEXT UNIQUE REFERENCES jira_issues(id),title_override TEXT,next_action TEXT NOT NULL DEFAULT '',notes TEXT NOT NULL DEFAULT '',state TEXT NOT NULL CHECK(state IN ('inbox','next','waiting','later','done')),today INTEGER NOT NULL DEFAULT 0 CHECK(today IN (0,1)),waiting_for TEXT,review_on TEXT,links_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1 CHECK(version>0),CHECK(today=0 OR state='next'),CHECK(jira_issue_id IS NOT NULL OR (title_override IS NOT NULL AND length(trim(title_override))>0))); CREATE TABLE jira_sync(singleton INTEGER PRIMARY KEY CHECK(singleton=1),site TEXT,account_email TEXT,last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,issue_count INTEGER NOT NULL DEFAULT 0,open_count INTEGER NOT NULL DEFAULT 0,done_count INTEGER NOT NULL DEFAULT 0); INSERT INTO jira_sync(singleton) VALUES(1);",
     "ALTER TABLE jira_issues ADD COLUMN labels_json TEXT NOT NULL DEFAULT '[]'; ALTER TABLE jira_issues ADD COLUMN parent_key TEXT; ALTER TABLE jira_issues ADD COLUMN parent_summary TEXT; ALTER TABLE jira_issues ADD COLUMN parent_type TEXT; CREATE TABLE projects(id TEXT PRIMARY KEY,name TEXT NOT NULL UNIQUE COLLATE NOCASE,position INTEGER NOT NULL UNIQUE,target_on TEXT,jira_keys_json TEXT NOT NULL DEFAULT '[]',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,version INTEGER NOT NULL DEFAULT 1 CHECK(version>0)); ALTER TABLE tasks ADD COLUMN project_id TEXT REFERENCES projects(id); CREATE TABLE task_tags(task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,tag TEXT NOT NULL,PRIMARY KEY(task_id,tag)); CREATE INDEX task_tags_tag ON task_tags(tag);",
     "ALTER TABLE tasks ADD COLUMN tracon_work_id TEXT; CREATE UNIQUE INDEX tasks_tracon_work_id ON tasks(tracon_work_id) WHERE tracon_work_id IS NOT NULL; ALTER TABLE tasks ADD COLUMN tracon_created INTEGER NOT NULL DEFAULT 0 CHECK(tracon_created IN (0,1)); ALTER TABLE tasks ADD COLUMN tracon_title TEXT; ALTER TABLE tasks ADD COLUMN tracon_state TEXT; ALTER TABLE tasks ADD COLUMN tracon_change_state TEXT; ALTER TABLE tasks ADD COLUMN tracon_change_url TEXT; ALTER TABLE tasks ADD COLUMN tracon_holder TEXT; ALTER TABLE tasks ADD COLUMN tracon_phase TEXT; ALTER TABLE tasks ADD COLUMN tracon_synced_at TEXT; ALTER TABLE projects ADD COLUMN repo_remote TEXT; CREATE TABLE tracon_sync(singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_attempt_at TEXT,last_success_at TEXT,error_code TEXT,error_message TEXT); INSERT INTO tracon_sync(singleton) VALUES(1);",
+    "ALTER TABLE tracon_sync ADD COLUMN events_cursor TEXT; ALTER TABLE tracon_sync ADD COLUMN following TEXT; ALTER TABLE tracon_sync ADD COLUMN follow_error TEXT;",
 ];
 
 impl Store {
@@ -86,6 +90,7 @@ impl Store {
             connection: Mutex::new(connection),
             site: site.cloned(),
             tracon: false,
+            changes: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -98,6 +103,80 @@ impl Store {
 
     pub fn tracon_available(&self) -> bool {
         self.tracon
+    }
+
+    /// How many times a linked item's snapshot or a link changed since this
+    /// process started.
+    pub fn tracon_changes(&self) -> u64 {
+        self.changes.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    fn changed(&self) {
+        self.changes
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+    }
+
+    /// The board's Tracon status alone, without the board.
+    pub fn tracon_sync(&self) -> Result<TraconSync, StoreError> {
+        let connection = self.lock()?;
+        read_tracon_sync(&connection, self.tracon).map_err(|e| StoreError::Internal(e.to_string()))
+    }
+
+    /// The `events/subscribe` cursor to carry on from, if any.
+    pub fn events_cursor(&self) -> Result<Option<String>, StoreError> {
+        let connection = self.lock()?;
+        connection
+            .query_row(
+                "SELECT events_cursor FROM tracon_sync WHERE singleton=1",
+                [],
+                |r| r.get(0),
+            )
+            .map_err(internal)
+    }
+
+    pub fn set_events_cursor(&self, cursor: Option<&str>) -> Result<(), StoreError> {
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "UPDATE tracon_sync SET events_cursor=?1 WHERE singleton=1",
+                [cursor],
+            )
+            .map_err(internal)?;
+        Ok(())
+    }
+
+    /// How following Tracon's events goes: `live`, `retrying` (with why),
+    /// or `unsupported` (the node refused the method; refreshes stand in).
+    pub fn set_following(&self, state: &str, error: Option<&str>) -> Result<(), StoreError> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE tracon_sync SET following=?1,follow_error=?2 WHERE singleton=1 AND (following IS NOT ?1 OR follow_error IS NOT ?2)",
+                params![state, error],
+            )
+            .map_err(internal)?;
+        drop(connection);
+        if changed > 0 {
+            self.changed();
+        }
+        Ok(())
+    }
+
+    /// Following is live: events bring the items this plugin created.
+    pub fn following_live(&self) -> bool {
+        self.lock()
+            .ok()
+            .and_then(|c| {
+                c.query_row(
+                    "SELECT following FROM tracon_sync WHERE singleton=1",
+                    [],
+                    |r| r.get::<_, Option<String>>(0),
+                )
+                .ok()
+            })
+            .flatten()
+            .as_deref()
+            == Some("live")
     }
 
     pub fn board(&self, local_date: String, refresh_in_progress: bool) -> anyhow::Result<Board> {
@@ -450,6 +529,7 @@ impl Store {
         write_snapshot(&transaction, work_id, snapshot, now)?;
         let task = load_task(&transaction, id, self.site.as_ref())?.ok_or(StoreError::NotFound)?;
         transaction.commit().map_err(internal)?;
+        self.changed();
         Ok(task)
     }
 
@@ -480,6 +560,7 @@ impl Store {
             .map_err(internal)?;
         let task = load_task(&transaction, id, self.site.as_ref())?.ok_or(StoreError::NotFound)?;
         transaction.commit().map_err(internal)?;
+        self.changed();
         Ok(task)
     }
 
@@ -506,30 +587,32 @@ impl Store {
         now: &str,
     ) -> Result<bool, StoreError> {
         let connection = self.lock()?;
-        write_snapshot(&connection, work_id, snapshot, now)
+        let before = snapshot_row(&connection, work_id)?;
+        let written = write_snapshot(&connection, work_id, snapshot, now)?;
+        drop(connection);
+        if written && before.as_ref() != Some(snapshot) {
+            self.changed();
+        }
+        Ok(written)
     }
 
     /// The snapshot the task linked to `work_id` holds.
     pub fn snapshot_of(&self, work_id: &str) -> Result<Snapshot, StoreError> {
         let connection = self.lock()?;
+        snapshot_row(&connection, work_id)?.ok_or(StoreError::NotFound)
+    }
+
+    /// The task linked to `work_id`, if any.
+    pub fn task_of_work(&self, work_id: &str) -> Result<Option<String>, StoreError> {
+        let connection = self.lock()?;
         connection
             .query_row(
-                "SELECT tracon_title,tracon_state,tracon_change_state,tracon_change_url,tracon_holder,tracon_phase FROM tasks WHERE tracon_work_id=?1",
+                "SELECT id FROM tasks WHERE tracon_work_id=?1",
                 [work_id],
-                |r| {
-                    Ok(Snapshot {
-                        title: r.get(0)?,
-                        state: r.get(1)?,
-                        change_state: r.get(2)?,
-                        change_url: r.get(3)?,
-                        holder: r.get(4)?,
-                        phase: r.get(5)?,
-                    })
-                },
+                |r| r.get(0),
             )
             .optional()
-            .map_err(internal)?
-            .ok_or(StoreError::NotFound)
+            .map_err(internal)
     }
 
     /// The outcome of a Tracon refresh: `error` is `(code, message)` when it
@@ -907,7 +990,7 @@ fn internal(error: rusqlite::Error) -> StoreError {
 fn read_tracon_sync(connection: &Connection, available: bool) -> anyhow::Result<TraconSync> {
     connection
         .query_row(
-            "SELECT last_attempt_at,last_success_at,error_code,error_message FROM tracon_sync WHERE singleton=1",
+            "SELECT last_attempt_at,last_success_at,error_code,error_message,following,follow_error FROM tracon_sync WHERE singleton=1",
             [],
             |r| {
                 Ok(TraconSync {
@@ -916,10 +999,31 @@ fn read_tracon_sync(connection: &Connection, available: bool) -> anyhow::Result<
                     last_success_at: r.get(1)?,
                     error_code: r.get(2)?,
                     error_message: r.get(3)?,
+                    following: if available { r.get(4)? } else { None },
+                    follow_error: if available { r.get(5)? } else { None },
                 })
             },
         )
         .map_err(Into::into)
+}
+fn snapshot_row(connection: &Connection, work_id: &str) -> Result<Option<Snapshot>, StoreError> {
+    connection
+        .query_row(
+            "SELECT tracon_title,tracon_state,tracon_change_state,tracon_change_url,tracon_holder,tracon_phase FROM tasks WHERE tracon_work_id=?1",
+            [work_id],
+            |r| {
+                Ok(Snapshot {
+                    title: r.get(0)?,
+                    state: r.get(1)?,
+                    change_state: r.get(2)?,
+                    change_url: r.get(3)?,
+                    holder: r.get(4)?,
+                    phase: r.get(5)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(internal)
 }
 fn write_snapshot(
     connection: &Connection,

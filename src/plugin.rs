@@ -15,8 +15,9 @@
 //! The manifest names the node method `tools/call`, so the node also passes
 //! `--node-socket <path>`: a refresh calls `jira-review__search` there as
 //! this plugin, on this instance's channel (see `jira`). The manifest also
-//! names `work/create`, `work/show` and `work/list`: starting a task in
-//! Tracon, linking one, and refreshing linked items (see `tracon`).
+//! names `work/create`, `work/show`, `work/list` and `events/subscribe`:
+//! starting a task in Tracon, linking one, refreshing linked items, and a
+//! background task following their changes (see `tracon`).
 
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
@@ -133,6 +134,9 @@ pub fn router(app: App, gate: Arc<Gate>) -> Router {
 pub async fn run(socket: &Path, data: &Path, node_socket: Option<&Path>) -> Result<()> {
     let gate = Arc::new(Gate::from_env(|k| std::env::var(k).ok())?);
     let app = app(data, node_socket, &gate.token)?;
+    if let Some(node) = app.tracon.clone() {
+        tokio::spawn(crate::tracon::follow(app.store.clone(), node));
+    }
     match std::fs::symlink_metadata(socket) {
         Ok(m) if m.file_type().is_socket() => {
             std::fs::remove_file(socket).with_context(|| socket.display().to_string())?;
