@@ -371,6 +371,20 @@ fn invalid_dates_and_links_are_rejected_and_text_remains_plain_data() {
         store.update(&task.id, input),
         Err(StoreError::Invalid(_))
     ));
+    for text in ["null", " NULL "] {
+        let mut input = update(&task, "next", false);
+        input.title_override = Some(text.into());
+        assert!(matches!(
+            store.update(&task.id, input),
+            Err(StoreError::Invalid(_))
+        ));
+        let mut input = update(&task, "waiting", false);
+        input.waiting_for = Some(text.into());
+        assert!(matches!(
+            store.update(&task.id, input),
+            Err(StoreError::Invalid(_))
+        ));
+    }
     task.next_action = "safe text <script> remains plain data".into();
     let saved = store
         .update(&task.id, update(&task, "inbox", false))

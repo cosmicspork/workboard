@@ -714,6 +714,17 @@ fn validate_nonempty(s: &str, name: &str) -> Result<(), StoreError> {
         Ok(())
     }
 }
+/// The text "null" in a nullable field is almost always a client that coerced
+/// null to a string, not a value anyone meant to keep.
+fn validate_not_null_text(s: &str, name: &str) -> Result<(), StoreError> {
+    if s.trim().eq_ignore_ascii_case("null") {
+        Err(StoreError::Invalid(format!(
+            "{name} must not be the text \"null\"; send null to clear it"
+        )))
+    } else {
+        Ok(())
+    }
+}
 fn validate_date(date: &str) -> Result<(), StoreError> {
     if date.len() != 10 || NaiveDate::parse_from_str(date, "%Y-%m-%d").is_err() {
         return Err(StoreError::Invalid(
@@ -780,11 +791,13 @@ pub(crate) fn validate_update(input: &UpdateTask) -> Result<(), StoreError> {
     }
     if let Some(title) = input.title_override.as_deref() {
         validate_nonempty(title, "title")?;
+        validate_not_null_text(title, "title")?;
         validate_text(title, "title", 500)?;
     }
     validate_text(&input.next_action, "next action", 16 * 1024)?;
     validate_text(&input.notes, "notes", 16 * 1024)?;
     if let Some(waiting) = input.waiting_for.as_deref() {
+        validate_not_null_text(waiting, "waiting for")?;
         validate_text(waiting, "waiting for", 500)?;
     }
     validate_optional_date(input.review_on.as_deref())?;

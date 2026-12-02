@@ -1,10 +1,16 @@
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// A field that must be given, though it may be null: in an input that
 /// replaces every field, leaving one out must not clear it.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
     Option::<T>::deserialize(d)
+}
+
+/// The schema of a `present` field: `#[schemars(required)]` alone describes
+/// it as non-null, which leaves a client no way to send the null it accepts.
+fn nullable<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<Option<T>>()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -71,7 +77,7 @@ pub struct UpdateTask {
     /// A personal title; null follows the Jira summary (a task without a
     /// Jira issue needs one).
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub title_override: Option<String>,
     /// The next physical step, in Markdown.
     #[schemars(extend("x-tracon-format" = "markdown"))]
@@ -85,16 +91,16 @@ pub struct UpdateTask {
     pub today: bool,
     /// Who or what the task waits on.
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub waiting_for: Option<String>,
     /// The date (YYYY-MM-DD) to look at it again.
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub review_on: Option<String>,
     pub links: Vec<Link>,
     /// The project chosen for the task, overriding a Jira match; null for none.
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub project_id: Option<String>,
     /// The task's own tags (not its read-only `jira_tags`).
     pub tags: Vec<String>,
@@ -114,7 +120,7 @@ pub struct TriageInput {
     pub state: String,
     /// The review date (YYYY-MM-DD) to set, or null to clear it.
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub review_on: Option<String>,
 }
 
@@ -124,7 +130,7 @@ pub struct AssignProject {
     pub items: Vec<VersionedId>,
     /// A project id from `projects`, or null to clear the choice.
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub project_id: Option<String>,
 }
 
@@ -158,8 +164,9 @@ pub struct UpdateProject {
     /// The project's `version` as last read.
     pub version: i64,
     pub name: String,
+    /// A target date, YYYY-MM-DD, or null for none.
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub target_on: Option<String>,
     pub jira_keys: Vec<String>,
 }
@@ -470,6 +477,6 @@ pub struct ProjectRepo {
     /// A remote URL (`https://…`, `ssh://…` or `git@host:org/repo.git`), or
     /// null to clear it.
     #[serde(deserialize_with = "present")]
-    #[schemars(required)]
+    #[schemars(required, schema_with = "nullable::<String>")]
     pub repo_remote: Option<String>,
 }
