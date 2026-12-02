@@ -15,15 +15,15 @@
   function relativeDay(date: string) {
     return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
-  // State is the 3px bar and its wash. Amber only for what waits on you: a
-  // review that is due. Today's focus is the accent; waiting on someone else
-  // is quiet; done is green.
+  // State is the 3px bar and its wash (@tracon/ui's tone). Amber only for
+  // what waits on you: a review that is due. Today's focus is the accent.
+  // Waiting on someone else and done keep a bar with no wash, quiet and green.
   const reviewDue = $derived(Boolean(task.review_on && today && task.review_on <= today && (task.state === 'waiting' || task.state === 'later')));
   const tone = $derived(reviewDue ? 'due' : task.state === 'next' && task.today ? 'today' : task.state === 'done' ? 'done' : task.state === 'waiting' ? 'waiting' : '');
 </script>
 
 <div class="task-row {tone}">
-  <Row gap={0}>
+  <Row gap={0} tone={tone === 'due' ? 'wait' : tone === 'today' ? 'run' : undefined}>
     {#snippet lead()}<span class="bar" aria-hidden="true"></span>{#if selectable}<input class="row-checkbox" type="checkbox" aria-label={`Select ${task.title}`} checked={selected} onchange={onSelect} />{/if}{/snippet}
     <div class="task-main"><button class="task-title" onclick={onEdit}>{task.title}</button>
       {#if task.next_action}<p class="next-action"><span aria-hidden="true">↳</span> {task.next_action}</p>{/if}
