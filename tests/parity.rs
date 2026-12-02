@@ -84,6 +84,42 @@ fn each_operation_has_one_route_and_one_tool() {
     }
 }
 
+/// A field that must be sent but may be null has to say so in its schema, or a
+/// client that coerces values to the schema's type sends the text "null".
+#[test]
+fn a_required_field_that_may_be_null_accepts_null() {
+    let nullable = [
+        ("task_update", "title_override"),
+        ("task_update", "waiting_for"),
+        ("task_update", "review_on"),
+        ("task_update", "project_id"),
+        ("task_triage", "review_on"),
+        ("task_assign_project", "project_id"),
+        ("project_update", "target_on"),
+        ("project_set_repo", "repo_remote"),
+    ];
+    for (name, field) in nullable {
+        let schema = ops::find(name).unwrap().input_schema();
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(field)),
+            "{name}.{field} is not required"
+        );
+        let property = &schema["properties"][field];
+        assert_eq!(
+            property["type"],
+            json!(["string", "null"]),
+            "{name}.{field}: {property}"
+        );
+        assert!(
+            property["description"].is_string(),
+            "{name}.{field} lost its description: {property}"
+        );
+    }
+}
+
 /// Every `.route("<literal>", ...)` in the source: hand-registered routes,
 /// which the operation table does not generate.
 fn literal_routes() -> Vec<(String, String)> {
