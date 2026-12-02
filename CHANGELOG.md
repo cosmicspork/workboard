@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/cosmicspork/workboard/compare/v0.7.0...v0.8.0) (2026-12-02)
+
+
+### Features
+
+* **spa:** make room for Tracon's navigation mark and use the shared row tones ([#27](https://github.com/cosmicspork/workboard/issues/27)) ([9d8128c](https://github.com/cosmicspork/workboard/commit/9d8128c502150b208ae84da465d1b82ef01212b6))
+
+
+### Bug Fixes
+
+* let tool schemas accept null for nullable fields ([#29](https://github.com/cosmicspork/workboard/issues/29)) ([5678a5d](https://github.com/cosmicspork/workboard/commit/5678a5d3492c57bdc1ea6f3961c22b66734fdf59))
+
 ## [0.7.0](https://github.com/cosmicspork/workboard/compare/v0.6.0...v0.7.0) (2026-12-01)
 
 
