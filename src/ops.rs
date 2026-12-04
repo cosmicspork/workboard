@@ -58,6 +58,7 @@ impl Op {
 fn schema<T: JsonSchema>() -> Value {
     let generator = SchemaSettings::draft2020_12()
         .with(|s| s.inline_subschemas = true)
+        .with_transform(schemars::transform::RecursiveTransform(drop_null_default))
         .into_generator();
     let mut schema =
         serde_json::to_value(generator.into_root_schema_for::<T>()).unwrap_or_else(|_| json!({}));
@@ -68,6 +69,15 @@ fn schema<T: JsonSchema>() -> Value {
         o.entry("properties").or_insert_with(|| json!({}));
     }
     schema
+}
+
+/// Drops a `default` of null, which schemars writes for an optional field:
+/// it tells a caller nothing, and `tracon-plugin.toml` declares each schema
+/// in TOML, which has no null.
+fn drop_null_default(schema: &mut schemars::Schema) {
+    if schema.get("default").is_some_and(Value::is_null) {
+        schema.remove("default");
+    }
 }
 
 macro_rules! op {
