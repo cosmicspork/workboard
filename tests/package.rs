@@ -39,9 +39,12 @@ fn the_manifest_is_contract_1_with_a_ui_and_versioned_with_the_crate() {
         keys,
         [
             "contract",
+            "data_schema",
             "exec",
+            "export",
             "name",
             "node_methods",
+            "replica",
             "tool",
             "ui",
             "version"
@@ -137,4 +140,26 @@ async fn the_packaged_layout_starts_from_exec_and_its_ui_is_relative() {
     let run = tempfile::tempdir().unwrap();
     let plugin = Plugin::start_exec(&exec, run.path(), None).await;
     assert_eq!(plugin.task_count().await, 0);
+
+    // `export` runs from the archive too, as the node runs it: the program
+    // and its arguments, then --data and --out, with only TRACON_CONTRACT.
+    let export = m["export"].as_array().unwrap();
+    let out = run.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let output = std::process::Command::new(root.join(export[0].as_str().unwrap()))
+        .args(export[1..].iter().map(|a| a.as_str().unwrap()))
+        .arg("--data")
+        .arg(&plugin.data)
+        .arg("--out")
+        .arg(&out)
+        .env_clear()
+        .env("TRACON_CONTRACT", "1")
+        .current_dir(&plugin.data)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let last: serde_json::Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+    assert_eq!(last["schema"].as_i64(), m["data_schema"].as_integer());
+    assert!(out.join("workboard.sqlite3").is_file());
 }

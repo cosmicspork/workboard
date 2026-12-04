@@ -85,7 +85,11 @@ export interface Sync {
   done_count: number;
   refresh_in_progress: boolean;
 }
-export interface Board { local_date: string; projects: Project[]; tasks: Task[]; sync: Sync; tracon: TraconSync }
+export interface Board {
+  local_date: string; projects: Project[]; tasks: Task[]; sync: Sync; tracon: TraconSync;
+  /** A read copy of data another Tracon node owns: every change is refused here. */
+  read_only?: boolean;
+}
 export interface CreateTask { title: string; next_action?: string; notes?: string; links?: Link[]; project_id?: string | null; tags?: string[] }
 export interface UpdateTask {
   version: number;

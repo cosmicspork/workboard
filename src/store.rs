@@ -23,6 +23,9 @@ pub struct Store {
     /// Counts changes to linked items' snapshots and links in this process,
     /// so an open page can tell cheaply that it should reload.
     changes: std::sync::atomic::AtomicU64,
+    /// A read copy of data another Tracon node owns: opened so that nothing
+    /// can be written, and every write is refused before it reaches here.
+    read_only: bool,
 }
 
 #[derive(Debug)]
@@ -61,6 +64,37 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE tracon_sync ADD COLUMN events_cursor TEXT; ALTER TABLE tracon_sync ADD COLUMN following TEXT; ALTER TABLE tracon_sync ADD COLUMN follow_error TEXT;",
 ];
 
+/// The data schema version this build writes and the newest it reads: the
+/// database's `user_version` once every migration has run. `export` prints
+/// it, and `tracon-plugin.toml` declares it as `data_schema`.
+pub const SCHEMA: u32 = MIGRATIONS.len() as u32;
+
+/// The database's file name in a data directory.
+pub const DATABASE: &str = "workboard.sqlite3";
+
+thread_local! {
+    /// When the write running on this thread was made, if not now: see
+    /// [`as_of`].
+    static AS_OF: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// Run `job`, whose writes record `called_ms` (Unix milliseconds) as the
+/// time they were made instead of now. A write another Tracon node queued
+/// for this one, the owner of the data, is applied when it arrives, but
+/// was made when it was called there; its tasks and projects say so. A
+/// time later than now is taken as now. Store writes run synchronously on
+/// the calling thread, so a thread-local scope reaches each of them.
+pub fn as_of<T>(called_ms: Option<i64>, job: impl FnOnce() -> T) -> T {
+    struct Reset(Option<i64>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            AS_OF.with(|at| at.set(self.0));
+        }
+    }
+    let _reset = Reset(AS_OF.with(|at| at.replace(called_ms)));
+    job()
+}
+
 impl Store {
     pub fn init(dir: &Path, site: &Url) -> anyhow::Result<Self> {
         Self::open(dir, Some(site))
@@ -71,7 +105,7 @@ impl Store {
         std::fs::create_dir_all(dir)
             .with_context(|| format!("creating data directory {}", dir.display()))?;
         set_mode(dir, 0o700)?;
-        let path = dir.join("workboard.sqlite3");
+        let path = dir.join(DATABASE);
         let mut connection = Connection::open(&path).context("opening workboard database")?;
         set_mode(&path, 0o600)?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
@@ -86,12 +120,72 @@ impl Store {
                 set_mode(&sidecar, 0o600)?;
             }
         }
-        Ok(Self {
+        Ok(Self::with_connection(connection, site, false))
+    }
+
+    /// Open the read copy in `dir` that a Tracon node keeps of data another
+    /// node owns, without writing anything there: no directory, mode, journal
+    /// or migration. The node unpacks each snapshot into a directory of its
+    /// own and starts the plugin afresh on a newer one, so the file never
+    /// changes under this process; `immutable` lets SQLite take no locks and
+    /// create no journal, WAL or SHM file. A copy of an older schema is
+    /// migrated in memory; one of a newer schema is refused. The connection
+    /// is `query_only`, so SQLite itself refuses a write that got this far.
+    pub fn open_read_only(dir: &Path, site: Option<&Url>) -> anyhow::Result<Self> {
+        let path = dir.join(DATABASE);
+        if !path.is_file() {
+            anyhow::bail!(
+                "no read copy: {} is missing; a Tracon node starts --read-only on a snapshot holding it",
+                path.display()
+            );
+        }
+        let absolute =
+            std::fs::canonicalize(&path).with_context(|| format!("reading {}", path.display()))?;
+        let mut uri = Url::from_file_path(&absolute)
+            .map_err(|()| anyhow!("{} is not an absolute path", absolute.display()))?;
+        uri.set_query(Some("mode=ro&immutable=1"));
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_URI
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let copy = Connection::open_with_flags(uri.as_str(), flags)
+            .with_context(|| format!("opening the read copy {}", path.display()))?;
+        let version: i64 = copy
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .with_context(|| format!("reading the read copy {}", path.display()))?;
+        let connection = match version.cmp(&(SCHEMA as i64)) {
+            std::cmp::Ordering::Greater => anyhow::bail!(
+                "the read copy's data schema version {version} is newer than {SCHEMA}, the newest this build reads; update Workboard"
+            ),
+            std::cmp::Ordering::Equal => copy,
+            std::cmp::Ordering::Less => {
+                let mut memory = Connection::open_in_memory()?;
+                rusqlite::backup::Backup::new(&copy, &mut memory)?.run_to_completion(
+                    256,
+                    std::time::Duration::ZERO,
+                    None,
+                )?;
+                drop(copy);
+                migrate(&mut memory)?;
+                memory
+            }
+        };
+        connection.pragma_update(None, "query_only", "ON")?;
+        Ok(Self::with_connection(connection, site, true))
+    }
+
+    fn with_connection(connection: Connection, site: Option<&Url>, read_only: bool) -> Self {
+        Self {
             connection: Mutex::new(connection),
             site: site.cloned(),
             tracon: false,
             changes: std::sync::atomic::AtomicU64::new(0),
-        })
+            read_only,
+        }
+    }
+
+    /// A read copy of data another node owns: every write is refused.
+    pub fn read_only(&self) -> bool {
+        self.read_only
     }
 
     /// This board in plugin mode with the node's socket: the Tracon controls
@@ -200,6 +294,7 @@ impl Store {
             tasks,
             sync,
             tracon,
+            read_only: self.read_only,
         })
     }
 
@@ -690,7 +785,8 @@ fn set_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
     }
     Ok(())
 }
-fn migrate(connection: &mut Connection) -> anyhow::Result<()> {
+/// Bring `connection` to [`SCHEMA`], refusing a newer one.
+pub(crate) fn migrate(connection: &mut Connection) -> anyhow::Result<()> {
     let supported = MIGRATIONS.len() as i64;
     let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version > supported {
@@ -995,7 +1091,13 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
     serde_json::to_string(value).map_err(|e| StoreError::Internal(e.to_string()))
 }
 fn now_utc() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    let now = chrono::Utc::now();
+    let at = AS_OF
+        .with(std::cell::Cell::get)
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .filter(|at| *at < now)
+        .unwrap_or(now);
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 fn internal(error: rusqlite::Error) -> StoreError {
     StoreError::Internal(error.to_string())
@@ -1350,4 +1452,95 @@ fn tracon_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<TraconLin
         snapshot,
         synced_at: row.get(35)?,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A copy from an owner on an older build is read, migrated in memory,
+    /// and left as it was on disk.
+    #[test]
+    fn a_read_copy_of_an_older_schema_is_migrated_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATABASE);
+        {
+            let mut connection = Connection::open(&path).unwrap();
+            for (index, step) in MIGRATIONS.iter().enumerate().take(3) {
+                let tx = connection.transaction().unwrap();
+                tx.execute_batch(step).unwrap();
+                tx.pragma_update(None, "user_version", index as i64 + 1)
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            connection
+                .execute(
+                    "INSERT INTO tasks(id,title_override,state,created_at,updated_at) VALUES('t1','Old task','inbox','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z')",
+                    [],
+                )
+                .unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+
+        let store = Store::open_read_only(dir.path(), None).unwrap();
+        assert!(store.read_only());
+        let board = store.board("2026-12-05".into(), false).unwrap();
+        assert_eq!(board.tasks[0].title, "Old task");
+        assert!(board.read_only);
+        assert_eq!(board.tracon.following, None);
+        // query_only: SQLite refuses a write that got this far.
+        assert!(
+            store
+                .create_project(crate::model::CreateProject {
+                    name: "P".into(),
+                    target_on: None,
+                    jira_keys: vec![],
+                })
+                .is_err()
+        );
+
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [DATABASE]);
+    }
+
+    #[test]
+    fn a_read_copy_of_a_newer_schema_or_none_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = Store::open_read_only(dir.path(), None).err().unwrap();
+        assert!(err.to_string().contains("no read copy"), "{err}");
+        let connection = Connection::open(dir.path().join(DATABASE)).unwrap();
+        connection
+            .pragma_update(None, "user_version", SCHEMA as i64 + 1)
+            .unwrap();
+        drop(connection);
+        let err = Store::open_read_only(dir.path(), None).err().unwrap();
+        assert!(err.to_string().contains("newer"), "{err}");
+    }
+
+    #[test]
+    fn a_write_made_earlier_records_when_it_was_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), None).unwrap();
+        let input = |title: &str| crate::model::CreateTask {
+            title: title.into(),
+            next_action: String::new(),
+            notes: String::new(),
+            links: vec![],
+            project_id: None,
+            tags: vec![],
+        };
+        let task = as_of(Some(1_796_000_000_000), || store.create(input("Queued"))).unwrap();
+        assert_eq!(task.created_at, "2026-11-30T00:53:20.000Z");
+        assert_eq!(task.updated_at, task.created_at);
+        // The scope ends with the call, and a time to come is taken as now.
+        let later = store.create(input("Now")).unwrap();
+        assert!(later.created_at > task.created_at);
+        let tomorrow = chrono::Utc::now().timestamp_millis() + 86_400_000;
+        let future = as_of(Some(tomorrow), || store.create(input("Future"))).unwrap();
+        assert!(future.created_at <= now_utc(), "{}", future.created_at);
+    }
 }

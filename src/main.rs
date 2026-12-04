@@ -45,6 +45,11 @@ enum Command {
         /// calls jira-review's `search`.
         #[arg(long, requires = "socket")]
         node_socket: Option<PathBuf>,
+        /// Plugin mode: `--data` is a read copy of data another Tracon node
+        /// owns. Reads answer from it; every write is refused, and nothing
+        /// is written to it.
+        #[arg(long, requires = "socket")]
+        read_only: bool,
         /// The jira-review profile a refresh reads Jira with: its keyring
         /// entry. Unset, jira-review uses its own default.
         #[arg(long, env = "WORKBOARD_JIRA_PROFILE", conflicts_with = "socket")]
@@ -68,6 +73,17 @@ enum Command {
         /// The arguments, as a JSON object.
         #[arg(default_value = "{}")]
         arguments: String,
+    },
+    /// Write a consistent copy of a data directory into an empty directory,
+    /// for Tracon to send to the channel's other nodes, and print
+    /// `{"schema": N}`, its data schema version, as the last line.
+    Export {
+        /// The data directory to copy.
+        #[arg(long)]
+        data: PathBuf,
+        /// An empty directory to write the copy into.
+        #[arg(long)]
+        out: PathBuf,
     },
     /// Review the writes `workboard mcp` proposed. With no action, list them.
     Review {
@@ -99,10 +115,18 @@ async fn main() -> Result<()> {
         socket: Some(socket),
         data: Some(data),
         node_socket,
+        read_only,
         ..
     } = &cli.command
     {
-        return plugin::run(socket, data, node_socket.as_deref()).await;
+        return plugin::run(socket, data, node_socket.as_deref(), *read_only).await;
+    }
+    // Tracon runs this with an empty environment (no HOME) in the data
+    // directory, and reads only the last line of what it prints.
+    if let Command::Export { data, out } = &cli.command {
+        let schema = workboard::replica::export(data, out)?;
+        println!("{}", json!({ "schema": schema }));
+        return Ok(());
     }
     let data_dir = match cli.data_dir.clone() {
         Some(dir) => dir,
@@ -151,7 +175,7 @@ async fn main() -> Result<()> {
                 Proposals::open(data_dir.join("proposals")).map_err(anyhow::Error::msg)?;
             return review(&store, &proposals, action.unwrap_or(Review::List));
         }
-        Command::Serve { .. } => {}
+        Command::Serve { .. } | Command::Export { .. } => {}
     }
     let jira_site = optional_site.context("--jira-site or WORKBOARD_JIRA_SITE is required")?;
     match cli.command {

@@ -369,6 +369,10 @@ pub struct Board {
     pub tasks: Vec<Task>,
     pub sync: Sync,
     pub tracon: TraconSync,
+    /// This board is a read copy of data another Tracon node owns: it shows
+    /// the board as that node last sent it and refuses every change.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 /// `board`: every filter is optional, and all given must match.

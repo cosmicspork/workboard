@@ -182,6 +182,12 @@ pub struct Caller {
     pub approval_id: Option<String>,
     /// The token of the preview that card showed, if any.
     pub preview_token: Option<String>,
+    /// The node a write was made on, when another node of the channel sent
+    /// it to this one, the owner of the replicated data (`caller.node`).
+    pub node: Option<String>,
+    /// When that write was made there, in Unix milliseconds
+    /// (`caller.called_ms`).
+    pub called_ms: Option<i64>,
 }
 
 /// Why a request was refused, and the check (1–7) that refused it.
@@ -325,6 +331,14 @@ fn verify(
     };
     let session = opt_str(caller.get("session"), "caller.session")?;
     let harness = opt_str(caller.get("harness"), "caller.harness")?;
+    let node = opt_str(caller.get("node"), "caller.node")?;
+    let called_ms = match caller.get("called_ms") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_i64() {
+            Some(ms) => Some(ms),
+            None => return refuse(1, "caller context caller.called_ms is not an integer"),
+        },
+    };
     let approval_id = opt_str(ctx.get("approval_id"), "approval_id")?;
     let preview_token = opt_str(ctx.get("preview_token"), "preview_token")?;
 
@@ -389,6 +403,8 @@ fn verify(
         channel: channel.to_string(),
         approval_id,
         preview_token,
+        node,
+        called_ms,
     })
 }
 
@@ -483,6 +499,54 @@ mod tests {
             "agent",
         );
         assert_eq!(check(&agent, &args, 1_000_000, &nonces), 7);
+    }
+
+    #[test]
+    fn a_write_another_node_sent_says_which_and_when() {
+        let args = json!({ "title": "x" });
+        let hash = arguments_sha256(Some(&args));
+        let mut ctx = context(&hash, 1_000_000, NONCE, "agent");
+        ctx["tool"] = json!("task_create");
+        ctx["approval_id"] = json!("ap-1");
+        let caller = verify_call(
+            &sign(&ctx, &key()),
+            "task_create",
+            Some(&args),
+            true,
+            &env(),
+            1_000_000,
+            &NonceCache::default(),
+        )
+        .unwrap();
+        assert_eq!((caller.node, caller.called_ms), (None, None));
+
+        ctx["caller"]["node"] = json!("homelab");
+        ctx["caller"]["called_ms"] = json!(900_000);
+        let caller = verify_call(
+            &sign(&ctx, &key()),
+            "task_create",
+            Some(&args),
+            true,
+            &env(),
+            1_000_000,
+            &NonceCache::default(),
+        )
+        .unwrap();
+        assert_eq!(caller.node.as_deref(), Some("homelab"));
+        assert_eq!(caller.called_ms, Some(900_000));
+
+        ctx["caller"]["called_ms"] = json!("yesterday");
+        let refused = verify_call(
+            &sign(&ctx, &key()),
+            "task_create",
+            Some(&args),
+            true,
+            &env(),
+            1_000_000,
+            &NonceCache::default(),
+        )
+        .unwrap_err();
+        assert_eq!(refused.check, 1);
     }
 
     #[test]
