@@ -188,6 +188,12 @@ pub struct Plugin {
 
 const PLUGIN_WRITE: &str = "Applied only once the operator approves this call on a card showing the change; a version or preview that has moved since is refused as stale, and nothing is written.";
 
+/// The tools `serve` lists, as `tracon-plugin.toml` declares them: the node
+/// offers them from the manifest without starting the plugin.
+pub fn plugin_tools() -> Vec<Value> {
+    ops::tools(PLUGIN_WRITE)
+}
+
 impl Plugin {
     fn verify(
         &self,
@@ -222,7 +228,7 @@ impl Plugin {
 
 impl Host for Plugin {
     fn tools(&self) -> Vec<Value> {
-        ops::tools(PLUGIN_WRITE)
+        plugin_tools()
     }
 
     async fn call(
