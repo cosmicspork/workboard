@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/cosmicspork/workboard/compare/v0.8.0...v0.9.0) (2026-12-05)
+
+
+### Features
+
+* declare each tool's description and input schema in the manifest ([#30](https://github.com/cosmicspork/workboard/issues/30)) ([4182432](https://github.com/cosmicspork/workboard/commit/4182432bfa09d8bdc7cf1dccf2c40a91f5dccc75))
+* replicated data for Tracon 0.69 (replica, export, read-only serve) ([#32](https://github.com/cosmicspork/workboard/issues/32)) ([b98f28f](https://github.com/cosmicspork/workboard/commit/b98f28f15721d73601d8168b17a0af1bfce6f8b3))
+
 ## [0.8.0](https://github.com/cosmicspork/workboard/compare/v0.7.0...v0.8.0) (2026-12-02)
 
 
