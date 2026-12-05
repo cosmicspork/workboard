@@ -189,7 +189,8 @@
 
   onMount(() => {
     readHash();
-    void loadBoard(true).then(() => { if (board?.tracon.available) void refreshTracon(); });
+    // A read copy refreshes nothing: the node that owns the data does, and sends it.
+    void loadBoard(true).then(() => { if (board?.tracon.available && !board.read_only) void refreshTracon(); });
     window.addEventListener('hashchange', readHash);
     const refreshOnFocus = () => { if (document.visibilityState === 'visible') void loadBoard(); };
     window.addEventListener('focus', refreshOnFocus);
@@ -227,9 +228,10 @@
   <main class="main-content">
     <header class="topbar">
       <button class="btn" onclick={() => showAdd = !showAdd}>＋ Add task</button>
-      <button class="btn" onclick={refreshJira} disabled={refreshBusy || board?.sync.refresh_in_progress}>{refreshBusy || board?.sync.refresh_in_progress ? 'Refreshing…' : '↻ Refresh Jira'}</button>
+      <button class="btn" onclick={refreshJira} disabled={refreshBusy || board?.sync.refresh_in_progress || board?.read_only} title={board?.read_only ? 'The node that owns this board refreshes Jira' : undefined}>{refreshBusy || board?.sync.refresh_in_progress ? 'Refreshing…' : '↻ Refresh Jira'}</button>
     </header>
     <div class="content-wrap">
+      {#if board?.read_only}<Banner tone="info" role="status">This is a read copy: another Tracon node on this channel owns this board's data and sent it. Make changes on that node; they are refused here.</Banner>{/if}
       {#if loadError}<Banner tone="crit" role="alert" detail={loadError}>Could not load the board{#snippet action()}<button class="lnk" onclick={() => loadBoard(true)}>Try again</button>{/snippet}</Banner>{/if}
       {#if board?.sync.error_code}<Banner tone="crit" role="status">{refreshErrorText(board.sync.error_code)}</Banner>{/if}
       {#if board?.tracon.available && board.tracon.error_code}<Banner tone="crit" role="status" detail={board.tracon.error_message ?? undefined}>Could not refresh the linked Tracon items. The board shows what it saw last.{#snippet action()}<button class="lnk" onclick={refreshTracon}>Try again</button>{/snippet}</Banner>{/if}

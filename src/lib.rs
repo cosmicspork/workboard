@@ -8,6 +8,7 @@ pub mod ops;
 pub mod plugin;
 pub mod preview;
 pub mod proposals;
+pub mod replica;
 pub mod stdio;
 pub mod store;
 pub mod tracon;

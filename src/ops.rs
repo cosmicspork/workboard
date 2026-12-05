@@ -36,8 +36,36 @@ pub struct Op {
     /// Changes the board. Writes are offered for approval, never applied
     /// on an agent's word alone.
     pub write: bool,
+    /// How a call is answered on a Tracon node that holds only a read copy
+    /// of the data (`replica` on its `[[tool]]` in `tracon-plugin.toml`).
+    pub replica: Replica,
     pub description: &'static str,
     schema: fn() -> Value,
+}
+
+/// How Tracon answers a call to a tool on a node that does not own the
+/// channel's Workboard data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Replica {
+    /// From that node's read copy.
+    Read,
+    /// Sent to the owner, and held for it while it is away: a change that
+    /// can wait, whose card the operator answers on the owner.
+    Queue,
+    /// Sent to the owner, and refused while it is away: a change whose
+    /// caller needs the real answer now.
+    Owner,
+}
+
+impl Replica {
+    /// As the manifest spells it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Queue => "queue",
+            Self::Owner => "owner",
+        }
+    }
 }
 
 impl Op {
@@ -81,13 +109,14 @@ fn drop_null_default(schema: &mut schemars::Schema) {
 }
 
 macro_rules! op {
-    ($name:literal, $method:literal $path:literal => $status:literal, $ty:ty, $write:literal, $description:literal) => {
+    ($name:literal, $method:literal $path:literal => $status:literal, $ty:ty, $write:literal, $replica:ident, $description:literal) => {
         Op {
             name: $name,
             method: $method,
             path: $path,
             status: $status,
             write: $write,
+            replica: Replica::$replica,
             description: $description,
             schema: schema::<$ty>,
         }
@@ -96,63 +125,63 @@ macro_rules! op {
 
 pub const OPS: &[Op] = &[
     op!(
-        "board", "GET" "/api/board" => 200, BoardQuery, false,
+        "board", "GET" "/api/board" => 200, BoardQuery, false, Read,
         "The board: projects in priority order, tasks (each with its id, version, state, Today flag, next action, notes, tags, review date, project, the Jira facts of its issue and its linked Tracon work item with its stage) and the last Jira and Tracon refreshes. Filter by project, tag, state or Tracon link."
     ),
     op!(
-        "task", "GET" "/api/tasks/{id}" => 200, TaskRef, false,
+        "task", "GET" "/api/tasks/{id}" => 200, TaskRef, false, Read,
         "One task by its Workboard id, as `board` lists it."
     ),
     op!(
-        "projects", "GET" "/api/projects" => 200, NoArgs, false,
+        "projects", "GET" "/api/projects" => 200, NoArgs, false, Read,
         "The projects in priority order, each with its id, version, target date and Jira keys."
     ),
     op!(
-        "task_create", "POST" "/api/tasks" => 201, CreateTask, true,
+        "task_create", "POST" "/api/tasks" => 201, CreateTask, true, Queue,
         "Add a task to Inbox, not tied to Jira."
     ),
     op!(
-        "task_update", "PUT" "/api/tasks/{id}" => 200, TaskUpdate, true,
+        "task_update", "PUT" "/api/tasks/{id}" => 200, TaskUpdate, true, Queue,
         "Replace a task's own fields: state, Today, next action, notes, tags, waiting for, review date, links, project and personal title. Send every field as `task` returns it, with your changes, and its version. Jira facts are read-only."
     ),
     op!(
-        "task_triage", "POST" "/api/tasks/triage" => 200, TriageInput, true,
+        "task_triage", "POST" "/api/tasks/triage" => 200, TriageInput, true, Queue,
         "Move tasks to Next, Later or Done and set or clear their review date. Moving off Next clears Today."
     ),
     op!(
-        "task_assign_project", "POST" "/api/tasks/project" => 200, AssignProject, true,
+        "task_assign_project", "POST" "/api/tasks/project" => 200, AssignProject, true, Queue,
         "Choose a project for tasks, overriding a Jira match, or clear the choice."
     ),
     op!(
-        "project_create", "POST" "/api/projects" => 201, CreateProject, true,
+        "project_create", "POST" "/api/projects" => 201, CreateProject, true, Queue,
         "Add a project, last in priority."
     ),
     op!(
-        "project_update", "PUT" "/api/projects/{id}" => 200, ProjectUpdate, true,
+        "project_update", "PUT" "/api/projects/{id}" => 200, ProjectUpdate, true, Queue,
         "Rename a project or change its target date or Jira keys."
     ),
     op!(
-        "project_delete", "DELETE" "/api/projects/{id}" => 204, ProjectDelete, true,
+        "project_delete", "DELETE" "/api/projects/{id}" => 204, ProjectDelete, true, Queue,
         "Delete a project. Tasks that chose it lose the choice."
     ),
     op!(
-        "project_order", "POST" "/api/projects/order" => 200, ProjectOrder, true,
+        "project_order", "POST" "/api/projects/order" => 200, ProjectOrder, true, Queue,
         "Set the projects' priority order. List every project once."
     ),
     op!(
-        "project_set_repo", "PUT" "/api/projects/{id}/repo" => 200, ProjectRepo, true,
+        "project_set_repo", "PUT" "/api/projects/{id}/repo" => 200, ProjectRepo, true, Queue,
         "Set or clear a project's repository (its remote URL): where \"Start in Tracon\" creates work items for the project's tasks."
     ),
     op!(
-        "task_tracon_start", "POST" "/api/tasks/{id}/tracon/start" => 200, TraconStart, true,
+        "task_tracon_start", "POST" "/api/tasks/{id}/tracon/start" => 200, TraconStart, true, Owner,
         "Start a task in Tracon: create one work item in the repository's project, titled with the Jira key and summary (or the task's title), its body the Jira link, the Jira description (read through jira-review) and the task's next action and notes, and link it to the task. Refused when the task already has an item. Under Tracon only."
     ),
     op!(
-        "task_tracon_link", "POST" "/api/tasks/{id}/tracon/link" => 200, TraconLinkInput, true,
+        "task_tracon_link", "POST" "/api/tasks/{id}/tracon/link" => 200, TraconLinkInput, true, Owner,
         "Link a task to an existing Tracon work item by its id, checked with Tracon first. Under Tracon only."
     ),
     op!(
-        "task_tracon_unlink", "POST" "/api/tasks/{id}/tracon/unlink" => 200, TraconUnlink, true,
+        "task_tracon_unlink", "POST" "/api/tasks/{id}/tracon/unlink" => 200, TraconUnlink, true, Queue,
         "Forget a task's Tracon work item. Only Workboard's link is cleared; the item stays in Tracon as it is."
     ),
 ];
@@ -200,6 +229,8 @@ pub fn find(name: &str) -> Option<&'static Op> {
 #[derive(Debug)]
 pub enum OpError {
     Unknown(String),
+    /// A write on a read copy of data another Tracon node owns.
+    ReadOnly,
     BadInput(String),
     Store(StoreError),
     Tracon(TraconError),
@@ -215,6 +246,7 @@ impl std::fmt::Display for OpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unknown(name) => write!(f, "no operation {name}"),
+            Self::ReadOnly => f.write_str(crate::replica::READ_ONLY),
             Self::BadInput(message) => f.write_str(message),
             Self::Store(err) => err.fmt(f),
             Self::Tracon(err) => err.fmt(f),
@@ -228,6 +260,7 @@ impl OpError {
     pub fn parts(&self) -> (u16, &'static str, String) {
         match self {
             Self::Unknown(_) => (404, "not_found", "API route not found.".into()),
+            Self::ReadOnly => (409, "read_only", crate::replica::READ_ONLY.into()),
             Self::BadInput(message) => (400, "invalid_request", message.clone()),
             Self::Store(StoreError::Invalid(message)) => (400, "invalid_request", message.clone()),
             Self::Store(StoreError::NotFound) => (404, "not_found", "Not found.".into()),
@@ -328,11 +361,20 @@ fn board(ctx: &Ctx, query: BoardQuery) -> Result<Value, OpError> {
     out(board)
 }
 
+/// A write refused on a read copy, before it reads its arguments.
+pub fn refuse_on_read_copy(store: &Store, name: &str) -> Result<(), OpError> {
+    if store.read_only() && find(name).is_some_and(|op| op.write) {
+        return Err(OpError::ReadOnly);
+    }
+    Ok(())
+}
+
 /// Run operation `name` with `args`, as the caller in front of it: the
 /// operator's page, an approved tool call, or a person at the terminal.
 /// Callers decide who may; this only does it.
 pub fn run(ctx: &Ctx, name: &str, args: &Value) -> Result<Value, OpError> {
     let store = ctx.store;
+    refuse_on_read_copy(store, name)?;
     match name {
         "board" => board(ctx, input(args)?),
         "task" => out(store.task(&input::<TaskRef>(args)?.id)?),
@@ -393,6 +435,7 @@ pub async fn run_with_node(
     name: &str,
     args: Value,
 ) -> Result<Value, OpError> {
+    refuse_on_read_copy(&store, name)?;
     if NODE_OPS.contains(&name) {
         let node = node.ok_or_else(|| OpError::Tracon(tracon::needs_plugin_mode()))?;
         return match name {

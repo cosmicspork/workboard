@@ -238,12 +238,20 @@ impl Host for Plugin {
         meta: Option<&Value>,
     ) -> Result<Value, RpcError> {
         let op = ops::find(name).ok_or_else(|| unknown(name))?;
+        if let Err(err) = ops::refuse_on_read_copy(&self.store, name) {
+            // Tracon sends a write to the node that owns the data; one that
+            // reaches a read copy is answered so, whatever its context.
+            eprintln!("workboard: refused {name}: this is a read copy");
+            return Ok(tool_error(&err));
+        }
         let caller = self.verify(name, arguments, meta, op.write)?;
         let args = args_of(arguments);
         let store = self.store.clone();
         let refresh = self.refresh_in_progress.load(Ordering::Acquire);
         let token = caller.preview_token.clone();
         let write = op.write;
+        // A write another node queued for this one records when it was made.
+        let called_ms = caller.called_ms;
         let ran = if ops::NODE_OPS.contains(&op.name) {
             // Checked against the preview first, then run: the write itself
             // refuses a task that was linked meanwhile.
@@ -265,7 +273,9 @@ impl Host for Plugin {
                     refresh_in_progress: refresh,
                 };
                 if write {
-                    preview::apply(&ctx, op.name, &args, token.as_deref())
+                    crate::store::as_of(called_ms, || {
+                        preview::apply(&ctx, op.name, &args, token.as_deref())
+                    })
                 } else {
                     ops::run(&ctx, op.name, &args).map_err(ApplyError::Op)
                 }
@@ -275,9 +285,15 @@ impl Host for Plugin {
         if write {
             // The author of a change is the caller the node attests, never a
             // name in the arguments. Workboard keeps no history of its own, so
-            // this line in the plugin log is its record.
+            // this line in the plugin log is its record. A write another node
+            // sent says which, and when it was made.
+            let from = match (&caller.node, caller.called_ms) {
+                (Some(node), Some(ms)) => format!(" from node {node} at {ms}"),
+                (Some(node), None) => format!(" from node {node}"),
+                _ => String::new(),
+            };
             eprintln!(
-                "workboard: {name} by {} (session {}, harness {}) on approval {}: {}",
+                "workboard: {name} by {}{from} (session {}, harness {}) on approval {}: {}",
                 caller.kind,
                 caller.session.as_deref().unwrap_or("-"),
                 caller.harness.as_deref().unwrap_or("-"),

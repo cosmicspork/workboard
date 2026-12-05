@@ -116,6 +116,22 @@ pub fn unsigned_call(
     context
 }
 
+/// [`unsigned_call`] for a write another node of the channel sent this one,
+/// the owner of the data: its caller carries `node` and `called_ms`.
+pub fn unsigned_forwarded_call(
+    tool: &str,
+    arguments: &Value,
+    approval_id: Option<&str>,
+    preview_token: Option<&str>,
+    node: &str,
+    called_ms: i64,
+) -> Value {
+    let mut context = unsigned_call(tool, arguments, approval_id, preview_token);
+    context["caller"] = json!({ "kind": "agent", "session": null, "harness": "external",
+                                "node": node, "called_ms": called_ms });
+    context
+}
+
 pub fn header(context: &Value) -> (&'static str, String) {
     (
         "tracon-context",
@@ -144,13 +160,43 @@ impl Plugin {
         plugin_toml: Option<&str>,
         node_socket: Option<&Path>,
     ) -> Self {
-        let socket = dir.join("workboard.sock");
         let data = dir.join("data");
         if let Some(text) = plugin_toml {
             std::fs::create_dir_all(&data).unwrap();
             std::fs::write(data.join("plugin.toml"), text).unwrap();
         }
+        Self::start_on(exec, &dir.join("workboard.sock"), &data, false, node_socket).await
+    }
+
+    /// Started on a read copy in `data` with `--read-only`, as a node starts
+    /// a replicated plugin on a node that does not own its data, with its
+    /// socket in `dir`.
+    pub async fn start_read_only(dir: &Path, data: &Path, node_socket: Option<&Path>) -> Self {
+        Self::start_on(
+            Path::new(BIN),
+            &dir.join("workboard.sock"),
+            data,
+            true,
+            node_socket,
+        )
+        .await
+    }
+
+    /// Start `exec` on `socket` with data in `data`, and wait until
+    /// `initialize` answers.
+    pub async fn start_on(
+        exec: &Path,
+        socket: &Path,
+        data: &Path,
+        read_only: bool,
+        node_socket: Option<&Path>,
+    ) -> Self {
+        let socket = socket.to_path_buf();
+        let data = data.to_path_buf();
         let mut command = command(exec, &socket, &data);
+        if read_only {
+            command.arg("--read-only");
+        }
         if let Some(node_socket) = node_socket {
             command.arg("--node-socket").arg(node_socket);
         }

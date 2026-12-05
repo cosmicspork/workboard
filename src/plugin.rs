@@ -18,6 +18,11 @@
 //! names `work/create`, `work/show`, `work/list` and `events/subscribe`:
 //! starting a task in Tracon, linking one, refreshing linked items, and a
 //! background task following their changes (see `tracon`).
+//!
+//! With `--read-only`, the node starts this on a read copy of data another
+//! node of the channel owns (see `replica`): the board is opened so that
+//! nothing can be written, every write (tool or API, a refresh included) is
+//! refused, and nothing runs in the background.
 
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::Path;
@@ -80,8 +85,8 @@ impl Gate {
 
 /// The plugin-mode app for the board in `data`, configured by
 /// `<data>/plugin.toml`. A refresh calls the node on `node_socket` with
-/// `token`.
-pub fn app(data: &Path, node_socket: Option<&Path>, token: &str) -> Result<App> {
+/// `token`. `read_only` opens a read copy, which never writes to `data`.
+pub fn app(data: &Path, node_socket: Option<&Path>, token: &str, read_only: bool) -> Result<App> {
     let config_path = data.join("plugin.toml");
     let config = PluginConfig::load(&config_path)?;
     let tracon = node_socket.map(|socket| crate::tracon::Node {
@@ -89,8 +94,12 @@ pub fn app(data: &Path, node_socket: Option<&Path>, token: &str) -> Result<App> 
         token: token.to_owned(),
         jira_profile: config.jira_profile.clone(),
     });
-    let store =
-        Arc::new(Store::open(data, config.jira_site.as_ref())?.with_tracon(tracon.is_some()));
+    let store = if read_only {
+        Store::open_read_only(data, config.jira_site.as_ref())?
+    } else {
+        Store::open(data, config.jira_site.as_ref())?
+    };
+    let store = Arc::new(store.with_tracon(tracon.is_some()));
     let site = match config.jira_site {
         Some(site) => JiraSite::Configured(site),
         None => JiraSite::Missing {
@@ -131,10 +140,17 @@ pub fn router(app: App, gate: Arc<Gate>) -> Router {
         .layer(middleware::from_fn_with_state(gate, check))
 }
 
-pub async fn run(socket: &Path, data: &Path, node_socket: Option<&Path>) -> Result<()> {
+pub async fn run(
+    socket: &Path,
+    data: &Path,
+    node_socket: Option<&Path>,
+    read_only: bool,
+) -> Result<()> {
     let gate = Arc::new(Gate::from_env(|k| std::env::var(k).ok())?);
-    let app = app(data, node_socket, &gate.token)?;
-    if let Some(node) = app.tracon.clone() {
+    let app = app(data, node_socket, &gate.token, read_only)?;
+    // Following Tracon's events writes each change to the board, so only the
+    // node that owns the data follows them; a read copy shows what it sent.
+    if let Some(node) = app.tracon.clone().filter(|_| !read_only) {
         tokio::spawn(crate::tracon::follow(app.store.clone(), node));
     }
     match std::fs::symlink_metadata(socket) {

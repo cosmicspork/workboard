@@ -95,6 +95,17 @@ fn store_error(err: StoreError) -> Response {
     }
 }
 
+/// A refresh writes the board's copy of Jira or of the linked Tracon items,
+/// so a read copy refuses it like any write.
+fn refuse_on_read_copy(app: &App) -> Result<(), Response> {
+    if app.store.read_only() {
+        let (status, code, message) = ops::OpError::ReadOnly.parts();
+        let status = StatusCode::from_u16(status).unwrap_or(StatusCode::CONFLICT);
+        return Err(error(status, code, &message));
+    }
+    Ok(())
+}
+
 fn parse<T: DeserializeOwned>(bytes: &Bytes) -> Result<T, Response> {
     serde_json::from_slice(bytes).map_err(|_| {
         error(
@@ -214,6 +225,7 @@ async fn refresh(
     State(app): State<App>,
     bytes: Result<Bytes, BytesRejection>,
 ) -> ApiResult<crate::model::Sync> {
+    refuse_on_read_copy(&app)?;
     let bytes = body(bytes)?;
     let value: Value = parse(&bytes)?;
     if value != json!({}) {
@@ -295,6 +307,7 @@ async fn refresh_tracon(
     State(app): State<App>,
     bytes: Result<Bytes, BytesRejection>,
 ) -> ApiResult<crate::model::TraconSync> {
+    refuse_on_read_copy(&app)?;
     let bytes = body(bytes)?;
     let value: Value = parse(&bytes)?;
     if value != json!({}) {
