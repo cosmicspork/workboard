@@ -91,3 +91,26 @@ export function navigationCounts(board: Board): Record<State, number> {
     done: board.tasks.filter(task => task.state === 'done').length
   };
 }
+
+/** A queue row's state, as @tracon/ui's tone: amber only for a review that is
+ *  due (it waits on you), the accent for a linked Tracon item being worked,
+ *  quiet for work set aside, green for done, and no state otherwise. */
+export function rowTone(task: Task, today: string): 'wait' | 'run' | 'dim' | 'ok' | 'none' {
+  if (isReviewDue(task, today)) return 'wait';
+  if (task.tracon && (task.tracon.stage === 'planning' || task.tracon.stage === 'executing')) return 'run';
+  if (task.state === 'waiting' || task.state === 'later') return 'dim';
+  if (task.state === 'done') return 'ok';
+  return 'none';
+}
+
+/** How long ago, as a queue row's lead says it: 5m, 3h, 2d, 6w. */
+export function age(iso: string, now = Date.now()): string {
+  const then = Date.parse(iso);
+  if (Number.isNaN(then)) return '';
+  const minutes = Math.max(0, Math.floor((now - then) / 60_000));
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  return days < 14 ? `${days}d` : `${Math.floor(days / 7)}w`;
+}

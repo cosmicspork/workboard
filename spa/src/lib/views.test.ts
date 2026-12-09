@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { Project, Stage, Task, TraconLink } from './api';
-import { filterTasks, groupByProject, isReviewDue, knownTags, openCountsByProject, parseTags, reviewDueTasks, todayTasks, UNASSIGNED } from './views';
+import { age, filterTasks, groupByProject, isReviewDue, rowTone, knownTags, openCountsByProject, parseTags, reviewDueTasks, todayTasks, UNASSIGNED } from './views';
 
 function task(id: string, state: Task['state'], review_on: string | null, today = false): Task {
   return {
@@ -89,5 +89,25 @@ describe('Tracon filters', () => {
     expect(by('')).toEqual(['plain', 'ready', 'merged', 'closed-out']);
     expect(by('linked')).toEqual(['ready', 'merged', 'closed-out']);
     expect(by('merged_open')).toEqual(['merged']);
+  });
+});
+
+describe('queue rows', () => {
+  test('a due review is amber, linked work in hand is the accent, set-aside work is quiet', () => {
+    expect(rowTone(task('w', 'waiting', '2026-03-14'), '2026-03-14')).toBe('wait');
+    expect(rowTone(task('w', 'waiting', '2026-03-15'), '2026-03-14')).toBe('dim');
+    expect(rowTone(task('l', 'later', null), '2026-03-14')).toBe('dim');
+    expect(rowTone(task('d', 'done', null), '2026-03-14')).toBe('ok');
+    expect(rowTone(task('n', 'next', null, true), '2026-03-14')).toBe('none');
+    const linked = { ...task('t', 'next', null), tracon: { stage: 'executing' } as TraconLink };
+    expect(rowTone(linked, '2026-03-14')).toBe('run');
+  });
+  test('age reads as a short lead', () => {
+    const now = Date.parse('2026-03-14T12:00:00Z');
+    expect(age('2026-03-14T11:55:00Z', now)).toBe('5m');
+    expect(age('2026-03-14T02:00:00Z', now)).toBe('10h');
+    expect(age('2026-03-11T12:00:00Z', now)).toBe('3d');
+    expect(age('2026-01-01T12:00:00Z', now)).toBe('10w');
+    expect(age('not a date', now)).toBe('');
   });
 });

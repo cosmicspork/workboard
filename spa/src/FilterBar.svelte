@@ -20,14 +20,17 @@
   }
 </script>
 
-<div class="list-toolbar">
-  <label class="search-box"><span aria-hidden="true">⌕</span><input bind:value={filter.query} placeholder="Search title, notes, Jira key, tags" aria-label={label} />{#if filter.query}<button type="button" aria-label="Clear search" onclick={() => filter.query = ''}>×</button>{/if}</label>
-  <label class="project-filter">Project<select bind:value={filter.projectId}><option value="">All work</option>{#each projects as project (project.id)}<option value={project.id}>{project.name}</option>{/each}<option value={UNASSIGNED}>No project</option></select></label>
-  {#if tracon || filter.tracon}<label class="project-filter">Tracon<select bind:value={filter.tracon}><option value="">Any</option><option value="linked">In Tracon</option><option value="merged_open">Merged, not done</option></select></label>{/if}
-</div>
-<div class="tag-filter">
-  {#each filter.tags as tag (tag)}<span class="tag-chip active-chip">{tag}<button type="button" aria-label={`Remove tag filter ${tag}`} onclick={() => removeTag(tag)}>×</button></span>{/each}
-  <input class="tag-input" bind:value={draft} onkeydown={keydown} oninput={picked} list="known-tags" placeholder={filter.tags.length ? 'Add another tag' : 'Filter by tag, e.g. person:sam'} aria-label="Filter by tag" />
+<!-- One line of filters, Tracon's .toolbar: the search, the two picks and the tag box. -->
+<div class="toolbar list-toolbar">
+  <input class="input grow" type="search" bind:value={filter.query} placeholder="Search title, notes, Jira key, tags" aria-label={label} />
+  <label class="pick"><span>project</span><select class="select" bind:value={filter.projectId} aria-label="Project"><option value="">All work</option>{#each projects as project (project.id)}<option value={project.id}>{project.name}</option>{/each}<option value={UNASSIGNED}>No project</option></select></label>
+  {#if tracon || filter.tracon}<label class="pick"><span>tracon</span><select class="select" bind:value={filter.tracon} aria-label="Tracon"><option value="">Any</option><option value="linked">In Tracon</option><option value="merged_open">Merged, not done</option></select></label>{/if}
+  <input class="input mono tag-input" bind:value={draft} onkeydown={keydown} oninput={picked} list="known-tags" placeholder={filter.tags.length ? 'Add another tag' : 'tag, e.g. person:sam'} aria-label="Filter by tag" />
   <datalist id="known-tags">{#each tags as tag (tag)}<option value={tag}></option>{/each}</datalist>
-  {#if filter.tags.length}<button type="button" class="lnk" onclick={() => filter.tags = []}>Clear tags</button>{/if}
 </div>
+{#if filter.tags.length}
+  <div class="tag-filter">
+    {#each filter.tags as tag (tag)}<span class="tag-chip active-chip">{tag}<button type="button" aria-label={`Remove tag filter ${tag}`} onclick={() => removeTag(tag)}>×</button></span>{/each}
+    <button type="button" class="lnk" onclick={() => filter.tags = []}>Clear tags</button>
+  </div>
+{/if}
