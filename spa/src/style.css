@@ -1,6 +1,7 @@
 /* Workboard's own layout on Tracon's look. The tokens, the reset and the
    shared primitives (.btn, .lnk, .banner, .empty, .note, .tag, .segmented,
-   .toggle) come from @tracon/ui, imported first in main.ts; this file only
+   .toggle, the controls .input/.select/.field/.pick/.ck, .phead/.toolbar,
+   .card, .secnav and the queue row .qrow) come from @tracon/ui, imported first in main.ts; this file only
    places Workboard's screens and styles what is Workboard's alone. The theme
    is Tracon's: inside a Tracon frame it follows Settings › General through
    connectTheme(), standalone it follows the system.
@@ -15,20 +16,7 @@ h1 { font: 600 20px/1.25 var(--sans); letter-spacing: -0.02em; }
 h2 { font: 600 15px/1.3 var(--sans); }
 .mono { font-size: 12px; }
 
-input, select, textarea {
-  width: 100%;
-  border: 0;
-  border-radius: 4px;
-  background: var(--s2);
-  color: var(--ink);
-  padding: 7px 9px;
-}
-textarea { resize: vertical; line-height: 1.45; }
-input[type='checkbox'] { width: 16px; height: 16px; accent-color: var(--acc); }
-label { display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; color: var(--dim); }
-label > input, label > select, label > textarea { font-size: 14px; }
-.check-label { flex-direction: row; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; }
-.check-label input { width: auto; }
+.check-label { display: flex; align-items: center; gap: 8px; color: var(--ink); font-size: 13px; }
 
 .app-shell { min-height: 100vh; }
 .sidebar {
@@ -57,63 +45,56 @@ label > input, label > select, label > textarea { font-size: 14px; }
 /* The end clears Tracon's navigation mark on a phone: .page-end's inset on
    top of the page's own padding (0px outside Tracon). */
 .main-content { margin-left: 200px; padding: 16px 24px calc(56px + var(--tracon-inset-bottom, 0px)); }
-.topbar { display: flex; justify-content: flex-end; gap: 8px; max-width: 980px; margin: 0 auto 8px; }
 .content-wrap { max-width: 980px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+/* Framed, no sidebar: the page is the frame's, at its full width as Tracon's lists. */
+.framed .main-content { margin-left: 0; }
+.framed .content-wrap { max-width: none; }
 
-.page-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 4px; }
-.page-heading .date { font: 12.5px var(--mono); color: var(--dim); }
-.subheading { flex-basis: 100%; color: var(--ink2); font-size: 13.5px; }
+/* The head: the view, then the date and the sync status in its mono detail. */
+.phead h1.h4 { min-width: 0; }
+.phead .h4 b { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 2px 0; }
+.phead .h4 b > span + span::before { content: '·'; color: var(--dim); margin: 0 6px; }
+.phead .status .sync-dot { display: inline-block; margin: 0 6px 0 0; vertical-align: middle; }
+/* Standalone, the sidebar names the views; the section nav takes over on a phone. */
+.views-nav { display: none; }
+.views-nav.always { display: block; }
+
 .morning-section, .project-group { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
-.morning-section > .note { font-size: 13px; }
 
-.list-toolbar { display: flex; gap: 8px; flex-wrap: wrap; }
-.search-box { flex: 1 1 280px; flex-direction: row; align-items: center; gap: 8px; background: var(--s1); border-radius: 4px; padding: 0 10px; color: var(--dim); }
-.search-box input { background: transparent; padding: 8px 0; }
-.search-box button { border: 0; background: none; color: var(--dim); cursor: pointer; font-size: 16px; }
-.project-filter { flex: 0 1 240px; flex-direction: row; align-items: center; gap: 8px; background: var(--s1); border-radius: 4px; padding: 0 0 0 10px; }
-.project-filter select { background: transparent; }
+.list-toolbar .grow { flex: 1 1 260px; }
+.tag-input { flex: 0 1 220px; }
 .tag-filter { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-.tag-input { flex: 1; min-width: 180px; background: var(--s1); font-size: 13px; }
 .active-chip { display: inline-flex; align-items: center; gap: 4px; }
 .active-chip button { border: 0; background: none; color: inherit; padding: 0 2px; cursor: pointer; }
 
-.task-list { display: flex; flex-direction: column; gap: 4px; }
-.task-row .tr-line .tr-row { padding: 0 14px 0 0; overflow: hidden; align-items: stretch; }
-.task-row .bar { flex: none; width: 3px; margin-right: 11px; background: transparent; }
-.task-row .row-checkbox { flex: none; align-self: flex-start; margin: 12px 10px 0 0; }
-.task-row.waiting .bar { background: var(--dim); }
-.task-row.done .bar { background: var(--ok); }
+/* Tasks: Tracon's queue rows, a 2px gap apart. */
+.task-list { display: flex; flex-direction: column; gap: 2px; }
+.task-row .pickbox { display: flex; justify-content: center; padding-top: 2px; }
+.task-row .pickbox .ck { margin: 0; }
 .task-row.done .task-title { color: var(--ink2); }
-.task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; padding: 10px 0; }
-.task-title { border: 0; background: none; padding: 0; color: var(--ink); font: 500 14px var(--sans); text-align: left; cursor: pointer; }
+.task-main { min-width: 0; }
+.task-title { border: 0; background: none; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .task-title:hover { text-decoration: underline; }
-.next-action { color: var(--ink2); font-size: 13px; }
-.next-action span { color: var(--dim); }
-.task-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font: 12px var(--mono); color: var(--dim); }
-.state-tag { color: var(--ink2); }
+.qrow .ti a.sid { text-decoration: none; color: var(--acc); }
+.qrow .ti a.sid:hover { text-decoration: underline; }
 .task-row.today .state-tag { color: var(--acc); }
-.jira-key { color: var(--acc); text-decoration: none; }
-.jira-key:hover { text-decoration: underline; }
 .review-tag.due { color: var(--wait); }
-.tag.done { color: var(--ok); }
-.project-tag { color: var(--ink2); }
-.task-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+.qrow-meta .ok { color: var(--ok); }
+/* Project rows keep the older meta line. */
+.task-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font: 12px var(--mono); color: var(--dim); }
+.task-tags { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; margin-top: 6px; }
+.task-tags .lnk { font-size: 12px; }
 .tag-chip { border: 0; border-radius: 3px; background: var(--s2); color: var(--ink2); font: 11.5px var(--mono); padding: 2px 6px; cursor: pointer; }
 .tag-chip:hover { background: var(--s3); }
 .jira-chip { color: var(--acc); }
-.task-links { display: flex; flex-wrap: wrap; gap: 12px; }
-.task-links .lnk { font-size: 12.5px; }
+.bulk-toolbar { background: var(--s1); border-radius: 4px; padding: 8px 12px; gap: 8px 14px; }
+.bulk-toolbar .pick { background: var(--s2); }
+.pick .input { background-color: transparent; padding-left: 0; }
 
-.bulk-toolbar { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; background: var(--s1); border-radius: 4px; padding: 8px 12px; }
-.bulk-date { flex-direction: row; align-items: center; gap: 6px; }
-.bulk-date select, .bulk-date input { width: auto; }
-
-.add-panel, .editor { background: var(--s1); border-radius: 4px; padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
+.add-panel, .editor { padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; }
 .panel-title, .editor-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
 .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: end; }
 .editor-actions { display: flex; justify-content: flex-end; align-items: center; gap: 14px; }
-.field { display: flex; flex-direction: column; gap: 5px; }
-.field-label { font-size: 12.5px; color: var(--dim); }
 .field-hint { font-size: 12px; color: var(--dim); }
 .source-note { font-size: 13px; color: var(--ink2); }
 .task-id { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--dim); }
@@ -137,23 +118,23 @@ legend { font-size: 12.5px; color: var(--dim); padding: 0; margin-bottom: 6px; }
 .project-rank { flex: none; width: 22px; padding-top: 11px; text-align: right; font: 12.5px var(--mono); color: var(--dim); }
 .project-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .project-row .confirm { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: flex-end; font-size: 12.5px; }
-.project-edit { flex: 1; background: var(--s1); border-radius: 4px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.project-edit { flex: 1; display: flex; flex-direction: column; gap: 10px; }
 .project-add { margin-top: 12px; }
 
 @media (max-width: 760px) {
-  .sidebar { position: static; width: auto; padding: 10px 12px; }
-  .sidebar nav { flex-direction: row; flex-wrap: wrap; }
-  .sidebar-bottom { display: none; }
+  /* Standalone on a phone, the section nav replaces the sidebar. */
+  .sidebar { display: none; }
+  .views-nav { display: block; }
   .main-content { margin-left: 0; padding: 12px 16px calc(40px + var(--tracon-inset-bottom, 0px)); }
-  .topbar { justify-content: flex-start; }
   .link-edit { grid-template-columns: 1fr; }
+  .tag-input { flex: 1 1 100%; }
 }
-label.toggle { flex-direction: row; }
 fieldset > .lnk { align-self: flex-start; }
 
 /* Tracon: a linked work item's stage on its task. Running work is the
    accent, merged is green, gone is red; the rest stay quiet. */
 .stage-badge { font: 11px var(--mono); padding: 1px 6px; border-radius: 3px; background: var(--wash-dim); color: var(--ink2); text-decoration: none; }
+.qrow-meta .stage-badge { font-size: 11px; }
 .stage-badge.planning, .stage-badge.executing, .stage-badge.published { background: var(--wash-run); color: var(--acc); }
 .stage-badge.merged { background: var(--wash-ok); color: var(--ok); }
 .stage-badge.deleted { background: var(--wash-crit); color: var(--crit); }

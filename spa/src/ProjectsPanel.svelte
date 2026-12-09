@@ -72,11 +72,11 @@
       <li class="project-row">
         <span class="project-rank">{index + 1}</span>
         {#if editing === project.id}
-          <form class="project-edit" onsubmit={(event) => save(event, project)}>
-            <div class="form-grid"><label>Name<input bind:value={name} maxlength="200" required /></label><label>Target date<input type="date" bind:value={targetOn} /></label></div>
-            <label>Jira keys<input bind:value={keys} placeholder="APP-264, WEB-22, or a project key like APP" /></label>
+          <form class="card project-edit" onsubmit={(event) => save(event, project)}>
+            <div class="form-grid"><label class="field"><span>Name</span><input class="input" bind:value={name} maxlength="200" required /></label><label class="field"><span>Target date</span><input class="input mono" type="date" bind:value={targetOn} /></label></div>
+            <label class="field"><span>Jira keys</span><input class="input" bind:value={keys} placeholder="APP-264, WEB-22, or a project key like APP" /></label>
             <p class="field-hint">An issue or epic key matches that issue and its children; a project key catches any remaining issue in that Jira project.</p>
-            {#if tracon}<label>Repository<input bind:value={repo} maxlength="2048" placeholder="git@github.com:org/repo.git" /></label>
+            {#if tracon}<label class="field"><span>Repository</span><input class="input" bind:value={repo} maxlength="2048" placeholder="git@github.com:org/repo.git" /></label>
             <p class="field-hint">Where “Start in Tracon” creates work items for this project's tasks.</p>{/if}
             <div class="editor-actions"><button type="button" class="lnk" onclick={() => editing = null}>Cancel</button><button type="submit" class="btn p" disabled={busy}>Save project</button></div>
           </form>
@@ -107,9 +107,9 @@
 {:else}
   <Empty>No projects yet. Add your priorities in order; tasks group under them in Next, Waiting, and Later.</Empty>
 {/if}
-<form class="add-panel project-add" onsubmit={create}>
+<form class="card add-panel project-add" onsubmit={create}>
   <div class="panel-title"><h2>Add project</h2></div>
-  <div class="form-grid"><label>Name<input bind:value={newName} maxlength="200" required placeholder="App4adm to Kubernetes" /></label><label>Target date<input type="date" bind:value={newTarget} /></label></div>
-  <label>Jira keys<input bind:value={newKeys} placeholder="APP-264, WEB-22, or a project key like APP" /></label>
+  <div class="form-grid"><label class="field"><span>Name</span><input class="input" bind:value={newName} maxlength="200" required placeholder="App4adm to Kubernetes" /></label><label class="field"><span>Target date</span><input class="input mono" type="date" bind:value={newTarget} /></label></div>
+  <label class="field"><span>Jira keys</span><input class="input" bind:value={newKeys} placeholder="APP-264, WEB-22, or a project key like APP" /></label>
   <div class="editor-actions"><button type="submit" class="btn" disabled={busy}>Add project</button></div>
 </form>
