@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/cosmicspork/workboard/compare/v0.9.0...v0.10.0) (2026-12-09)
+
+
+### Features
+
+* **spa:** framed in Tracon, the views are one section nav instead of a second sidebar ([#36](https://github.com/cosmicspork/workboard/issues/36)) ([276778e](https://github.com/cosmicspork/workboard/commit/276778ee8d38bf2cbd9dba2a17cb5e5ef12b603e))
+
 ## [0.9.0](https://github.com/cosmicspork/workboard/compare/v0.8.0...v0.9.0) (2026-12-05)
 
 
