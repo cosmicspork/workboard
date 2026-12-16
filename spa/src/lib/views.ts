@@ -1,4 +1,4 @@
-import type { Board, Project, Task, State } from './api';
+import type { Board, Project, Task, State, TraconSync } from './api';
 
 const byCreated = (a: Task, b: Task) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
 const byReview = (a: Task, b: Task) => (a.review_on ?? '9999-99-99').localeCompare(b.review_on ?? '9999-99-99') || byCreated(a, b);
@@ -104,6 +104,19 @@ export function rowTone(task: Task, today: string): 'wait' | 'run' | 'dim' | 'ok
 }
 
 /** How long ago, as a queue row's lead says it: 5m, 3h, 2d, 6w. */
+/** How fresh the Tracon items are, or null in the normal, live state, which needs no word. */
+export function traconStatusText(t: TraconSync, now = Date.now()): string | null {
+  if (t.error_code) return 'last refresh failed';
+  if (t.following === 'live') return null;
+  if (t.following === 'retrying') return 'reconnecting…';
+  return t.last_success_at ? `${age(t.last_success_at, now)} ago` : 'not refreshed yet';
+}
+
+/** Whether the Tracon status is one to mark: a failed refresh or a lost connection. */
+export function traconFailing(t: TraconSync): boolean {
+  return Boolean(t.error_code) || t.following === 'retrying';
+}
+
 export function age(iso: string, now = Date.now()): string {
   const then = Date.parse(iso);
   if (Number.isNaN(then)) return '';
