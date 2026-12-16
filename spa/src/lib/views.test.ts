@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import type { Project, Stage, Task, TraconLink } from './api';
-import { age, filterTasks, groupByProject, isReviewDue, rowTone, knownTags, openCountsByProject, parseTags, reviewDueTasks, todayTasks, UNASSIGNED } from './views';
+import type { Project, Stage, Task, TraconLink, TraconSync } from './api';
+import { age, filterTasks, groupByProject, isReviewDue, rowTone, knownTags, openCountsByProject, parseTags, reviewDueTasks, todayTasks, traconFailing, traconStatusText, UNASSIGNED } from './views';
 
 function task(id: string, state: Task['state'], review_on: string | null, today = false): Task {
   return {
@@ -109,5 +109,35 @@ describe('queue rows', () => {
     expect(age('2026-03-11T12:00:00Z', now)).toBe('3d');
     expect(age('2026-01-01T12:00:00Z', now)).toBe('10w');
     expect(age('not a date', now)).toBe('');
+  });
+});
+
+describe('traconStatusText', () => {
+  const now = Date.parse('2026-12-16T12:00:00Z');
+  const sync = (over: Partial<TraconSync>): TraconSync => ({
+    available: true, last_attempt_at: null, last_success_at: '2026-12-16T11:00:00Z', error_code: null, error_message: null,
+    following: 'live', follow_error: null, ...over
+  });
+
+  test('live says nothing', () => {
+    expect(traconStatusText(sync({}), now)).toBeNull();
+    expect(traconFailing(sync({}))).toBe(false);
+  });
+  test('a failed refresh shows even while live', () => {
+    expect(traconStatusText(sync({ error_code: 'tracon_unreachable' }), now)).toBe('last refresh failed');
+    expect(traconFailing(sync({ error_code: 'tracon_unreachable' }))).toBe(true);
+  });
+  test('retrying reads reconnecting', () => {
+    expect(traconStatusText(sync({ following: 'retrying' }), now)).toBe('reconnecting…');
+    expect(traconFailing(sync({ following: 'retrying' }))).toBe(true);
+  });
+  test('unsupported gives the age of the last refresh', () => {
+    expect(traconStatusText(sync({ following: 'unsupported' }), now)).toBe(`${age('2026-12-16T11:00:00Z', now)} ago`);
+    expect(traconStatusText(sync({ following: 'unsupported', last_success_at: null }), now)).toBe('not refreshed yet');
+    expect(traconFailing(sync({ following: 'unsupported' }))).toBe(false);
+  });
+  test('not following yet reads like unsupported', () => {
+    expect(traconStatusText(sync({ following: null }), now)).toBe(`${age('2026-12-16T11:00:00Z', now)} ago`);
+    expect(traconStatusText(sync({ following: null, last_success_at: null }), now)).toBe('not refreshed yet');
   });
 });

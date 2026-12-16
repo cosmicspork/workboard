@@ -36,7 +36,7 @@ h2 { font: 600 15px/1.3 var(--sans); }
 .nav-count.waiting { color: var(--wait); }
 .sidebar-bottom { margin-top: auto; display: flex; gap: 10px; align-items: flex-start; padding: 14px 10px 0; border-top: 1px solid var(--rule); }
 .sidebar-bottom strong { display: block; font-size: 12.5px; font-weight: 500; }
-.sidebar-bottom small { display: block; font: 11.5px var(--mono); color: var(--dim); }
+.sidebar-bottom small { display: block; font: 11.5px var(--sans); color: var(--dim); }
 .sync-dot { flex: none; width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--dim); }
 .sync-dot.syncing { background: var(--acc); box-shadow: 0 0 0 4px var(--wash-run); animation: pulse 1.6s infinite; }
 @keyframes pulse { 50% { opacity: 0.4; } }
@@ -141,7 +141,6 @@ fieldset > .lnk { align-self: flex-start; }
 a.stage-badge:hover { text-decoration: underline; }
 .tracon-status { margin-top: 0; border-top: 0; padding-top: 10px; }
 .sync-dot.failed { background: var(--crit); }
-.sync-dot.live { background: var(--ok); }
 .repo { color: var(--ink2); font-size: 11.5px; overflow-wrap: anywhere; }
 .tracon-panel { border-top: 1px solid var(--rule); padding-top: 12px; display: grid; gap: 8px; }
 .tracon-panel h3 { margin: 0; font-size: 13px; }

@@ -7,7 +7,7 @@
   import { api, ApiError, refreshErrorText, type Board, type CreateTask, type Project, type ProjectInput, type State, type Task, type UpdateTask } from './lib/api';
   import { framed } from '@tracon/ui';
   import { Banner, Empty, SectionHeader, SectionNav } from '@tracon/ui/svelte';
-  import { age, filterTasks, groupByProject, inboxTasks, knownTags, laneTasks, navigationCounts, openCountsByProject, parseTags, reviewDueTasks, todayTasks, type Filter } from './lib/views';
+  import { age, filterTasks, groupByProject, inboxTasks, knownTags, laneTasks, navigationCounts, openCountsByProject, parseTags, reviewDueTasks, todayTasks, traconFailing, traconStatusText, type Filter } from './lib/views';
 
   type View = State | 'morning' | 'projects';
   const FILTER_KEY = 'workboard.filter';
@@ -149,13 +149,13 @@
       traconVersion = changes.version;
     } catch { /* the next poll tries again */ }
   }
-  function traconStatus(): string {
-    const t = board?.tracon;
-    if (!t) return '';
-    if (t.following === 'live') return 'Live';
-    if (t.following === 'retrying') return 'Reconnecting to Tracon…';
-    if (t.following === 'unsupported') return t.last_success_at ? `Refreshed ${new Date(t.last_success_at).toLocaleString()}; this node has no live updates` : 'This node has no live updates; refreshed on load';
-    return t.last_success_at ? `Updated ${new Date(t.last_success_at).toLocaleString()}` : 'Not refreshed yet';
+  // Shown only when it says something: a refresh failing, reconnecting, or how old the items are.
+  function traconText(): string | null {
+    return board?.tracon.available ? traconStatusText(board.tracon) : null;
+  }
+  const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+  function jiraTime(): string | undefined {
+    return board?.sync.last_success_at ? new Date(board.sync.last_success_at).toLocaleString() : undefined;
   }
   async function refreshJira() {
     refreshBusy = true;
@@ -215,15 +215,15 @@
         </a>
       {/each}
     </nav>
-    <div class="sidebar-bottom"><span class="sync-dot" class:syncing={board?.sync.refresh_in_progress || refreshBusy}></span><div><strong>Jira snapshot</strong><small>{board?.sync.last_success_at ? `Updated ${new Date(board.sync.last_success_at).toLocaleString()}` : 'Never refreshed'}</small></div></div>
-    {#if board?.tracon.available}<div class="sidebar-bottom tracon-status"><span class="sync-dot" class:live={board.tracon.following === 'live'} class:failed={Boolean(board.tracon.error_code) || board.tracon.following === 'retrying'}></span><div><strong>Tracon items</strong><small title={board.tracon.follow_error ?? undefined}>{board.tracon.error_code ? 'Last refresh failed' : traconStatus()}</small></div></div>{/if}
+    <div class="sidebar-bottom">{#if board?.sync.refresh_in_progress || refreshBusy}<span class="sync-dot syncing"></span>{/if}<div><strong>Jira snapshot</strong><small title={jiraTime()}>{board?.sync.last_success_at ? `Updated ${age(board.sync.last_success_at)} ago` : 'Never refreshed'}</small></div></div>
+    {#if board && traconText()}<div class="sidebar-bottom tracon-status">{#if traconFailing(board.tracon)}<span class="sync-dot failed"></span>{/if}<div><strong>Tracon items</strong><small title={board.tracon.follow_error ?? undefined}>{capital(traconText() ?? '')}</small></div></div>{/if}
   </aside>{/if}
 
   <main class="main-content">
     <div class="content-wrap">
       <header class="phead">
         <h1 class="h4">{lanes.find(item => item.id === view)?.label}
-          <b>{#if board?.local_date}<span>{dayLabel(board.local_date)}</span>{/if}{#if framed}<span class="status"><span class="sync-dot" class:syncing={board?.sync.refresh_in_progress || refreshBusy}></span>Jira {board?.sync.last_success_at ? `${age(board.sync.last_success_at)} ago` : 'never refreshed'}</span>{#if board?.tracon.available}<span class="status" title={board.tracon.follow_error ?? undefined}><span class="sync-dot" class:live={board.tracon.following === 'live'} class:failed={Boolean(board.tracon.error_code) || board.tracon.following === 'retrying'}></span>Tracon items {board.tracon.error_code ? 'last refresh failed' : traconStatus().toLowerCase()}</span>{/if}{/if}</b>
+          <b>{#if board?.local_date}<span>{dayLabel(board.local_date)}</span>{/if}{#if framed}<span class="status" title={jiraTime()}>{#if board?.sync.refresh_in_progress || refreshBusy}<span class="sync-dot syncing"></span>{/if}Jira {board?.sync.last_success_at ? `${age(board.sync.last_success_at)} ago` : 'never refreshed'}</span>{#if board && traconText()}<span class="status" title={board.tracon.follow_error ?? undefined}>{#if traconFailing(board.tracon)}<span class="sync-dot failed"></span>{/if}Tracon items {traconText()}</span>{/if}{/if}</b>
         </h1>
         <span class="grow"></span>
         <button class="btn" onclick={refreshJira} disabled={refreshBusy || board?.sync.refresh_in_progress || board?.read_only} title={board?.read_only ? 'The node that owns this board refreshes Jira' : undefined}>{refreshBusy || board?.sync.refresh_in_progress ? 'Refreshing…' : 'Refresh Jira'}</button>
