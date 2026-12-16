@@ -201,8 +201,8 @@
 </script>
 
 <svelte:head><title>{lanes.find(item => item.id === view)?.label} · Workboard</title></svelte:head>
-{#snippet rows(tasks: Task[], showProject = true)}
-  <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={showProject ? projectName(task) : null} onTag={addTagFilter} onEdit={() => editorTask = task} />{/each}</div>
+{#snippet rows(tasks: Task[], showProject = true, stateChip: 'state' | 'today' | 'none' = 'none')}
+  <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={showProject ? projectName(task) : null} onTag={addTagFilter} {stateChip} onEdit={() => editorTask = task} />{/each}</div>
 {/snippet}
 <div class="app-shell" class:framed>
   <!-- Standalone (workboard serve), the sidebar holds the views and the sync status.
@@ -258,12 +258,12 @@
         <FilterBar bind:filter projects={projects()} tags={tagOptions()} tracon={board?.tracon.available ?? false} label="Search morning tasks" />
         <section class="morning-section">
           <SectionHeader variant="pill" detail={morningToday().length}>today{#snippet aside()}<a class="lnk" href="#/next">Manage Next</a>{/snippet}</SectionHeader>
-          {#if morningToday().length}{@render rows(morningToday())}
+          {#if morningToday().length}{@render rows(morningToday(), true, 'none')}
           {:else}<Empty>No focus items yet. Choose tasks from Next to put them in Today.{#snippet action()}<a class="lnk" href="#/next">Explore Next</a>{/snippet}</Empty>{/if}
         </section>
         <section class="morning-section">
           <SectionHeader variant="pill" detail={morningDue().length} hint="waiting and later commitments">review due</SectionHeader>
-          {#if morningDue().length}{@render rows(morningDue())}
+          {#if morningDue().length}{@render rows(morningDue(), true, 'state')}
           {:else}<Empty>Nothing needs review today.</Empty>{/if}
         </section>
         <section class="morning-section">
@@ -293,10 +293,10 @@
               {#each groupByProject(tasks, projects()) as group (group.project?.id ?? 'none')}
                 <section class="project-group">
                   <SectionHeader variant="pill" detail={group.tasks.length} hint={`${group.project ? `priority ${rank(group.project)}` : 'unsorted'}${group.project?.target_on ? ` · target ${relativeDay(group.project.target_on)}` : ''}`}>{group.project?.name ?? 'No project'}</SectionHeader>
-                  {@render rows(group.tasks, false)}
+                  {@render rows(group.tasks, false, view === 'next' ? 'today' : 'none')}
                 </section>
               {/each}
-            {:else if tasks.length}{@render rows(tasks)}
+            {:else if tasks.length}{@render rows(tasks, true, view === 'next' ? 'today' : 'none')}
             {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : `Nothing in ${lanes.find(item => item.id === view)?.label}. Tasks you move here will stay until you choose another state.`}{#snippet action()}{#if view === 'next' && !filterActive()}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
           {/if}
         {/if}
