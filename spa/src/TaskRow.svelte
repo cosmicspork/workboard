@@ -7,7 +7,7 @@
   import { ICON } from '@tracon/ui/icons';
   import { stageLabels, type Task } from './lib/api';
   import { age, isReviewDue, rowTone } from './lib/views';
-  let { task, onEdit, selectable = false, selected = false, onSelect = () => {}, projectName = null, onTag = () => {}, today = '', stateChip = 'none' }: {
+  let { task, onEdit, selectable = false, selected = false, onSelect = () => {}, projectName = null, onTag = () => {}, today = '', readOnly = false, stateChip = 'none' }: {
     task: Task;
     onEdit: () => void;
     selectable?: boolean;
@@ -17,6 +17,8 @@
     onTag?: (tag: string) => void;
     /** The board's local date, YYYY-MM-DD: a review on or before it is due. */
     today?: string;
+    /** A read copy: the row opens the task to view, not to edit. */
+    readOnly?: boolean;
     stateChip?: 'state' | 'today' | 'none';
   } = $props();
   function relativeDay(date: string) {
@@ -42,7 +44,7 @@
       {#if stateChip === 'state' || (stateChip === 'today' && isToday)}<span class="chip solid state-tag">{stateLabel}</span>{/if}
       {#if task.tracon}{#if task.tracon.stage === 'published' && task.tracon.change_url}<a class="chip solid stage-badge published" href={task.tracon.change_url} target="_blank" rel="noopener noreferrer" title={`Tracon ${task.tracon.work_id}: change published`}>Published</a>{:else}<span class="chip solid stage-badge {task.tracon.stage}" title={`Tracon ${task.tracon.work_id}`}>{stageLabels[task.tracon.stage]}</span>{/if}{/if}
       {#if projectName}<span class="project-tag">{projectName}</span>{/if}
-      {#if task.jira}<span>{task.jira.status_name}</span>{#if task.jira.priority}<span>{task.jira.priority}</span>{/if}{#if task.jira.status_category === 'done'}<span class="ok">Source done</span>{/if}{#if !task.jira.present_in_latest}<span>Not in latest assigned results</span>{/if}{/if}
+      {#if task.jira}<span>{task.jira.status_name}</span>{#if task.jira.priority}<span>{task.jira.priority}</span>{/if}{#if task.jira.status_category === 'done'}<span class="ok">Done in Jira</span>{/if}{#if !task.jira.present_in_latest}<span>Not assigned to you at last refresh</span>{/if}{/if}
       {#if task.next_action}<span class="next-action">next: {task.next_action}</span>{/if}
       {#if task.review_on}<span class="review-tag" class:due={reviewDue}>Review {relativeDay(task.review_on)}</span>{/if}
       {#if task.state === 'waiting' && task.waiting_for}<span>Waiting for {task.waiting_for}</span>{/if}
@@ -51,5 +53,5 @@
       <div class="task-tags">{#each task.tags as tag (tag)}<button type="button" class="tag-chip" onclick={() => onTag(tag)}>{tag}</button>{/each}{#each task.jira_tags as tag (tag)}<button type="button" class="tag-chip jira-chip" onclick={() => onTag(tag)}>{tag}</button>{/each}{#each task.links as link}<a class="lnk" href={link.url} target="_blank" rel="noopener noreferrer">{link.label || link.url}</a>{/each}</div>
     {/if}
   </div>
-  <span class="side"><button class="lnk" onclick={onEdit} aria-label={`Edit ${task.title}`}>Edit</button></span>
+  <span class="side"><button class="lnk" onclick={onEdit} aria-label={`${readOnly ? 'View' : 'Edit'} ${task.title}`}>{readOnly ? 'View' : 'Edit'}</button></span>
 </div>
