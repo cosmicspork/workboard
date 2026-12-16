@@ -125,7 +125,7 @@
   <div class="form-grid">
     {#if readOnly}<label class="field"><span>State</span><input class="input" readonly value={states.find(item => item.value === state)?.label ?? state} /></label>
     {:else}<div class="field"><span>State</span><Segmented options={states} value={state} label="State" onchange={changeState} /></div>{/if}
-    {#if state === 'next'}<Toggle checked={today} title="Select for Today" hint="Focus on it in Morning." disabled={readOnly} onchange={(value) => (today = value)} />{/if}
+    {#if state === 'next'}<Toggle checked={today} title="Today" disabled={readOnly} onchange={(value) => (today = value)} />{/if}
     {#if state === 'waiting'}<label class="field"><span>Waiting for</span><input class="input" bind:value={waitingFor} readonly={readOnly} maxlength="500" /></label>{/if}
     {#if state === 'waiting' || state === 'later'}<label class="field"><span>Review on</span><input class="input mono" type="date" bind:value={reviewOn} readonly={readOnly} /></label>{/if}
   </div>
