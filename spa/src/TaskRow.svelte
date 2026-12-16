@@ -7,7 +7,7 @@
   import { ICON } from '@tracon/ui/icons';
   import { stageLabels, type Task } from './lib/api';
   import { age, isReviewDue, rowTone } from './lib/views';
-  let { task, onEdit, selectable = false, selected = false, onSelect = () => {}, projectName = null, onTag = () => {}, today = '' }: {
+  let { task, onEdit, selectable = false, selected = false, onSelect = () => {}, projectName = null, onTag = () => {}, today = '', readOnly = false }: {
     task: Task;
     onEdit: () => void;
     selectable?: boolean;
@@ -17,6 +17,8 @@
     onTag?: (tag: string) => void;
     /** The board's local date, YYYY-MM-DD: a review on or before it is due. */
     today?: string;
+    /** A read copy: the row opens the task to view, not to edit. */
+    readOnly?: boolean;
   } = $props();
   function relativeDay(date: string) {
     return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -49,5 +51,5 @@
       <div class="task-tags">{#each task.tags as tag (tag)}<button type="button" class="tag-chip" onclick={() => onTag(tag)}>{tag}</button>{/each}{#each task.jira_tags as tag (tag)}<button type="button" class="tag-chip jira-chip" onclick={() => onTag(tag)}>{tag}</button>{/each}{#each task.links as link}<a class="lnk" href={link.url} target="_blank" rel="noopener noreferrer">{link.label || link.url}</a>{/each}</div>
     {/if}
   </div>
-  <span class="side"><button class="lnk" onclick={onEdit} aria-label={`Edit ${task.title}`}>Edit</button></span>
+  <span class="side"><button class="lnk" onclick={onEdit} aria-label={`${readOnly ? 'View' : 'Edit'} ${task.title}`}>{readOnly ? 'View' : 'Edit'}</button></span>
 </div>

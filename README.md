@@ -151,7 +151,7 @@ bun run --cwd spa build
 cargo build --locked
 cargo test --locked
 bun run --cwd spa check
-bun test --cwd spa
+bun run --cwd spa test
 ```
 
 The Jira tests drive a Python stand-in for `jira-review mcp` (`tests/support/fake_jira_review.py`), so `cargo test` needs `python3` on `PATH`, and a fake node socket for plugin mode.
