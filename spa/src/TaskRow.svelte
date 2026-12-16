@@ -7,7 +7,7 @@
   import { ICON } from '@tracon/ui/icons';
   import { stageLabels, type Task } from './lib/api';
   import { age, isReviewDue, rowTone } from './lib/views';
-  let { task, onEdit, selectable = false, selected = false, onSelect = () => {}, projectName = null, onTag = () => {}, today = '', readOnly = false }: {
+  let { task, onEdit, selectable = false, selected = false, onSelect = () => {}, projectName = null, onTag = () => {}, today = '', readOnly = false, stateChip = 'none' }: {
     task: Task;
     onEdit: () => void;
     selectable?: boolean;
@@ -19,6 +19,7 @@
     today?: string;
     /** A read copy: the row opens the task to view, not to edit. */
     readOnly?: boolean;
+    stateChip?: 'state' | 'today' | 'none';
   } = $props();
   function relativeDay(date: string) {
     return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
@@ -26,7 +27,8 @@
   const reviewDue = $derived(Boolean(today && isReviewDue(task, today)));
   const tone = $derived(rowTone(task, today));
   const icons: Record<Task['state'], string> = { inbox: ICON.ring_or_spinner, next: ICON.plan_update, waiting: ICON.closed, later: ICON.duration, done: ICON.check_mark };
-  const stateLabel = $derived(task.state === 'next' && task.today ? 'today' : task.state);
+  const isToday = $derived(task.state === 'next' && task.today);
+  const stateLabel = $derived(isToday ? 'today' : task.state);
 </script>
 
 <div class="qrow gutter task-row tone-{tone}" class:today={task.state === 'next' && task.today} class:done={task.state === 'done'}>
@@ -39,7 +41,7 @@
   <div class="task-main">
     <div class="ti"><button class="task-title" onclick={onEdit}>{task.title}</button>{#if task.jira}{#if task.jira.url}<a class="sid jira-key" href={task.jira.url} target="_blank" rel="noopener noreferrer">{task.jira.key}</a>{:else}<span class="sid">{task.jira.key}</span>{/if}{/if}</div>
     <div class="qrow-meta">
-      <span class="chip solid state-tag">{stateLabel}</span>
+      {#if stateChip === 'state' || (stateChip === 'today' && isToday)}<span class="chip solid state-tag">{stateLabel}</span>{/if}
       {#if task.tracon}{#if task.tracon.stage === 'published' && task.tracon.change_url}<a class="chip solid stage-badge published" href={task.tracon.change_url} target="_blank" rel="noopener noreferrer" title={`Tracon ${task.tracon.work_id}: change published`}>Published</a>{:else}<span class="chip solid stage-badge {task.tracon.stage}" title={`Tracon ${task.tracon.work_id}`}>{stageLabels[task.tracon.stage]}</span>{/if}{/if}
       {#if projectName}<span class="project-tag">{projectName}</span>{/if}
       {#if task.jira}<span>{task.jira.status_name}</span>{#if task.jira.priority}<span>{task.jira.priority}</span>{/if}{#if task.jira.status_category === 'done'}<span class="ok">Done in Jira</span>{/if}{#if !task.jira.present_in_latest}<span>Not assigned to you at last refresh</span>{/if}{/if}

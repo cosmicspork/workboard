@@ -200,8 +200,8 @@
 </script>
 
 <svelte:head><title>{lanes.find(item => item.id === view)?.label} · Workboard</title></svelte:head>
-{#snippet rows(tasks: Task[], showProject = true)}
-  <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={showProject ? projectName(task) : null} onTag={addTagFilter} readOnly={board?.read_only ?? false} onEdit={() => editorTask = task} />{/each}</div>
+{#snippet rows(tasks: Task[], showProject = true, stateChip: 'state' | 'today' | 'none' = 'none')}
+  <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} {stateChip} today={board?.local_date ?? ''} projectName={showProject ? projectName(task) : null} onTag={addTagFilter} readOnly={board?.read_only ?? false} onEdit={() => editorTask = task} />{/each}</div>
 {/snippet}
 <div class="app-shell" class:framed>
   <!-- Standalone (workboard serve), the sidebar holds the views and the sync status.
@@ -257,12 +257,12 @@
         <FilterBar bind:filter projects={projects()} tags={tagOptions()} tracon={board?.tracon.available ?? false} label="Search morning tasks" />
         <section class="morning-section">
           <SectionHeader variant="pill" detail={morningToday().length}>today{#snippet aside()}<a class="lnk" href="#/next">Manage Next</a>{/snippet}</SectionHeader>
-          {#if morningToday().length}{@render rows(morningToday())}
+          {#if morningToday().length}{@render rows(morningToday(), true, 'none')}
           {:else}<Empty>Nothing picked for Today.</Empty>{/if}
         </section>
         <section class="morning-section">
           <SectionHeader variant="pill" detail={morningDue().length}>review due</SectionHeader>
-          {#if morningDue().length}{@render rows(morningDue())}
+          {#if morningDue().length}{@render rows(morningDue(), true, 'state')}
           {:else}<Empty>Nothing needs review today.</Empty>{/if}
         </section>
         <section class="morning-section">
@@ -286,7 +286,7 @@
             {@const tasks = inboxVisible()}
             {#if tasks.length && board?.read_only}{@render rows(tasks)}
             {:else if tasks.length}<div class="toolbar bulk-toolbar"><label class="check-label"><input class="ck" type="checkbox" checked={selectedVisible(tasks).length === tasks.length && tasks.length > 0} onchange={() => toggleAll(tasks)} /> Select all visible</label>{#if selectedVisible(tasks).length}<span class="note">{selectedVisible(tasks).length} selected</span>{/if}{#if selectedVisible(tasks).length}<label class="pick"><span>project</span><select class="select" bind:value={assignTarget} aria-label="Project"><option value="">No project</option>{#each projects() as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label><button class="btn" onclick={bulkAssign}>Assign project</button><label class="pick"><span>review</span><input class="input mono" type="date" bind:value={reviewDate} aria-label="Review date" /></label><button class="btn" onclick={() => bulk('next')}>Move to Next</button><button class="btn" onclick={() => bulk('later')}>Move to Later</button><button class="lnk" onclick={() => bulk('done')}>Dismiss to Done</button>{/if}</div>
-              <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={projectName(task)} onTag={addTagFilter} selectable selected={selected.includes(task.id)} onSelect={() => toggleSelected(task.id)} onEdit={() => editorTask = task} />{/each}</div>
+              <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={projectName(task)} onTag={addTagFilter} stateChip="none" selectable selected={selected.includes(task.id)} onSelect={() => toggleSelected(task.id)} onEdit={() => editorTask = task} />{/each}</div>
             {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : 'Inbox is clear.'}{#snippet action()}{#if !filterActive() && !board?.read_only}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
           {:else}
             {@const tasks = shownTasks()}
@@ -294,10 +294,10 @@
               {#each groupByProject(tasks, projects()) as group (group.project?.id ?? 'none')}
                 <section class="project-group">
                   <SectionHeader variant="pill" detail={group.tasks.length} hint={group.project?.target_on ? `target ${relativeDay(group.project.target_on)}` : ''}>{group.project?.name ?? 'No project'}</SectionHeader>
-                  {@render rows(group.tasks, false)}
+                  {@render rows(group.tasks, false, view === 'next' ? 'today' : 'none')}
                 </section>
               {/each}
-            {:else if tasks.length}{@render rows(tasks)}
+            {:else if tasks.length}{@render rows(tasks, true, view === 'next' ? 'today' : 'none')}
             {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : `Nothing in ${lanes.find(item => item.id === view)?.label}.`}{#snippet action()}{#if view === 'next' && !filterActive() && !board?.read_only}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
           {/if}
         {/if}
