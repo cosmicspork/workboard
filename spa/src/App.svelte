@@ -234,7 +234,7 @@
       <div class="views-nav" class:always={framed}>
         <SectionNav label="Workboard views" sections={lanes.map(lane => ({ value: lane.id, label: lane.label, count: lane.id === 'morning' ? undefined : counts()[lane.id], wait: lane.id === 'inbox' && counts().inbox > 0 }))} value={view} onchange={(next) => (location.hash = `#/${next}`)} />
       </div>
-      {#if board?.read_only}<Banner tone="info" role="status">This is a read copy: another Tracon node on this channel owns this board's data and sent it. Make changes on that node; they are refused here.</Banner>{/if}
+      {#if board?.read_only}<Banner tone="info" role="status">Read-only copy. Make changes on the Tracon node that owns this board.</Banner>{/if}
       {#if loadError}<Banner tone="crit" role="alert" detail={loadError}>Could not load the board{#snippet action()}<button class="lnk" onclick={() => loadBoard(true)}>Try again</button>{/snippet}</Banner>{/if}
       {#if board?.sync.error_code}<Banner tone="crit" role="status">{refreshErrorText(board.sync.error_code)}</Banner>{/if}
       {#if board?.tracon.available && board.tracon.error_code}<Banner tone="crit" role="status" detail={board.tracon.error_message ?? undefined}>Could not refresh the linked Tracon items. The board shows what it saw last.{#snippet action()}<button class="lnk" onclick={refreshTracon}>Try again</button>{/snippet}</Banner>{/if}
@@ -244,7 +244,7 @@
         <form class="card add-panel" onsubmit={saveNew}>
           <div class="panel-title"><h2>New task</h2><button class="lnk" type="button" aria-label="Close new task form" onclick={() => showAdd = false}>Close</button></div>
           <label class="field"><span>Title</span><input class="input" bind:value={addTitle} maxlength="500" required placeholder="What needs doing?" /></label>
-          <div class="form-grid"><label class="field"><span>Next action</span><input class="input" bind:value={addAction} maxlength="16384" placeholder="First concrete step (optional)" /></label><label class="field"><span>HTTPS or HTTP link</span><input class="input" bind:value={addLinkUrl} type="url" maxlength="2048" placeholder="https://…" /></label></div>
+          <div class="form-grid"><label class="field"><span>Next action</span><input class="input" bind:value={addAction} maxlength="16384" placeholder="First concrete step (optional)" /></label><label class="field"><span>Link</span><input class="input" bind:value={addLinkUrl} type="url" maxlength="2048" placeholder="https://…" /></label></div>
           {#if addLinkUrl}<label class="field"><span>Link label</span><input class="input" bind:value={addLinkLabel} maxlength="200" placeholder="Optional display label" /></label>{/if}
           <div class="form-grid"><label class="field"><span>Project</span><select class="select" bind:value={addProject}><option value="">No project</option>{#each projects() as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label><label class="field"><span>Tags</span><input class="input" bind:value={addTags} maxlength="1400" placeholder="person:sam, kind:ops" /></label></div>
           <label class="field"><span>Notes</span><textarea class="input" bind:value={addNotes} maxlength="16384" rows="3"></textarea></label>
