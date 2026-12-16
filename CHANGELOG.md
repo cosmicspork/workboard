@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.10.1](https://github.com/cosmicspork/workboard/compare/v0.10.0...v0.10.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **spa:** disable write controls on a read copy ([#48](https://github.com/cosmicspork/workboard/issues/48)) ([21aa504](https://github.com/cosmicspork/workboard/commit/21aa5048f47728e233bd514828da3e6733ae8831))
+* **spa:** drop hints and empty-state sentences that narrate the board ([#45](https://github.com/cosmicspork/workboard/issues/45)) ([511bd69](https://github.com/cosmicspork/workboard/commit/511bd69d840309c105f65062735fc96066c1a46f))
+* **spa:** show Jira and Tracon sync status only while a refresh runs or fails ([#47](https://github.com/cosmicspork/workboard/issues/47)) ([f097670](https://github.com/cosmicspork/workboard/commit/f0976702e41dc716cd8544059c864a082aae4558))
+* **spa:** show task chips only when they add information ([f217235](https://github.com/cosmicspork/workboard/commit/f217235fb870024128b7139e8ead1c802398488e))
+* **spa:** word Jira facts and the read-copy banner for the reader, not the sync ([#44](https://github.com/cosmicspork/workboard/issues/44)) ([8c18e3f](https://github.com/cosmicspork/workboard/commit/8c18e3f8c6842db56411308f394589efc4a0f2fe))
+
 ## [0.10.0](https://github.com/cosmicspork/workboard/compare/v0.9.0...v0.10.0) (2026-12-09)
 
 
