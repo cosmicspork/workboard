@@ -121,7 +121,7 @@
   <label class="field"><span>Next action</span><textarea class="input" bind:value={nextAction} maxlength="16384" rows="2" placeholder="The next concrete step"></textarea></label>
   <div class="form-grid">
     <div class="field"><span>State</span><Segmented options={states} value={state} label="State" onchange={changeState} /></div>
-    {#if state === 'next'}<Toggle checked={today} title="Select for Today" hint="Focus on it in Morning." onchange={(value) => (today = value)} />{/if}
+    {#if state === 'next'}<Toggle checked={today} title="Today" onchange={(value) => (today = value)} />{/if}
     {#if state === 'waiting'}<label class="field"><span>Waiting for</span><input class="input" bind:value={waitingFor} maxlength="500" /></label>{/if}
     {#if state === 'waiting' || state === 'later'}<label class="field"><span>Review on</span><input class="input mono" type="date" bind:value={reviewOn} /></label>{/if}
   </div>

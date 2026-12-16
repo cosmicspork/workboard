@@ -44,7 +44,7 @@
       {#if showChip}<span class="chip solid state-tag">{stateLabel}</span>{/if}
       {#if task.tracon}{#if task.tracon.stage === 'published' && task.tracon.change_url}<a class="chip solid stage-badge published" href={task.tracon.change_url} target="_blank" rel="noopener noreferrer" title={`Tracon ${task.tracon.work_id}: change published`}>Published</a>{:else}<span class="chip solid stage-badge {task.tracon.stage}" title={`Tracon ${task.tracon.work_id}`}>{stageLabels[task.tracon.stage]}</span>{/if}{/if}
       {#if projectName}<span class="project-tag">{projectName}</span>{/if}
-      {#if task.jira}<span>{task.jira.status_name}</span>{#if task.jira.priority}<span>{task.jira.priority}</span>{/if}{#if task.jira.status_category === 'done'}<span class="ok">Source done</span>{/if}{#if !task.jira.present_in_latest}<span>Not in latest assigned results</span>{/if}{/if}
+      {#if task.jira}<span>{task.jira.status_name}</span>{#if task.jira.priority}<span>{task.jira.priority}</span>{/if}{#if task.jira.status_category === 'done'}<span class="ok">Done in Jira</span>{/if}{#if !task.jira.present_in_latest}<span>Not assigned to you at last refresh</span>{/if}{/if}
       {#if task.next_action}<span class="next-action">next: {task.next_action}</span>{/if}
       {#if task.review_on}<span class="review-tag" class:due={reviewDue}>Review {relativeDay(task.review_on)}</span>{/if}
       {#if task.state === 'waiting' && task.waiting_for}<span>Waiting for {task.waiting_for}</span>{/if}
