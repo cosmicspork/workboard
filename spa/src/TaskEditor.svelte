@@ -17,6 +17,8 @@
   export let tracon = false;
   /** After a Tracon change, so the board shows it. */
   export let onTracon: () => unknown = () => {};
+  /** A read copy: every write is refused here, so the editor opens as a view. */
+  export let readOnly = false;
   let titleOverride = task.title_override ?? (task.jira ? '' : task.title);
   let nextAction = task.next_action;
   let notes = task.notes;
@@ -72,6 +74,7 @@
   const unlink = () => traconAction(() => api.traconUnlink(task.id, link!.work_id));
   async function submit(event: SubmitEvent) {
     event.preventDefault();
+    if (readOnly) return;
     error = '';
     conflict = false;
     busy = true;
@@ -114,28 +117,29 @@
 </script>
 
 <form class="card editor" onsubmit={submit} aria-labelledby="editor-title">
-  <div class="editor-heading"><h2 id="editor-title">Edit task</h2><button class="lnk" type="button" aria-label="Close editor" onclick={onCancel}>Close</button></div>
+  <div class="editor-heading"><h2 id="editor-title">{readOnly ? 'Task' : 'Edit task'}</h2><button class="lnk" type="button" aria-label="Close editor" onclick={onCancel}>Close</button></div>
   <div class="task-id"><span>Workboard ID</span><code>{task.id}</code><button type="button" class="lnk" onclick={copyId}>{copied ? 'Copied' : 'Copy'}</button></div>
   {#if task.jira}<p class="source-note">Imported from <strong>{task.jira.key}</strong>. Leave personal title blank to use the Jira summary: “{task.jira.summary}”.</p>{/if}
-  <label class="field"><span>Personal title</span><input class="input" bind:value={titleOverride} maxlength="500" placeholder={task.jira ? task.jira.summary : 'Task title'} required={!task.jira} /></label>
-  <label class="field"><span>Next action</span><textarea class="input" bind:value={nextAction} maxlength="16384" rows="2" placeholder="The next concrete step"></textarea></label>
+  <label class="field"><span>Personal title</span><input class="input" bind:value={titleOverride} readonly={readOnly} maxlength="500" placeholder={task.jira ? task.jira.summary : 'Task title'} required={!task.jira} /></label>
+  <label class="field"><span>Next action</span><textarea class="input" bind:value={nextAction} readonly={readOnly} maxlength="16384" rows="2" placeholder="The next concrete step"></textarea></label>
   <div class="form-grid">
-    <div class="field"><span>State</span><Segmented options={states} value={state} label="State" onchange={changeState} /></div>
-    {#if state === 'next'}<Toggle checked={today} title="Select for Today" hint="Focus on it in Morning." onchange={(value) => (today = value)} />{/if}
-    {#if state === 'waiting'}<label class="field"><span>Waiting for</span><input class="input" bind:value={waitingFor} maxlength="500" /></label>{/if}
-    {#if state === 'waiting' || state === 'later'}<label class="field"><span>Review on</span><input class="input mono" type="date" bind:value={reviewOn} /></label>{/if}
+    {#if readOnly}<label class="field"><span>State</span><input class="input" readonly value={states.find(item => item.value === state)?.label ?? state} /></label>
+    {:else}<div class="field"><span>State</span><Segmented options={states} value={state} label="State" onchange={changeState} /></div>{/if}
+    {#if state === 'next'}<Toggle checked={today} title="Select for Today" hint="Focus on it in Morning." disabled={readOnly} onchange={(value) => (today = value)} />{/if}
+    {#if state === 'waiting'}<label class="field"><span>Waiting for</span><input class="input" bind:value={waitingFor} readonly={readOnly} maxlength="500" /></label>{/if}
+    {#if state === 'waiting' || state === 'later'}<label class="field"><span>Review on</span><input class="input mono" type="date" bind:value={reviewOn} readonly={readOnly} /></label>{/if}
   </div>
   <div class="form-grid">
-    <label class="field"><span>Project</span><select class="select" bind:value={projectId}><option value="">{derivedProject ? `Automatic (from Jira: ${derivedProject.name})` : 'No project'}</option>{#each projects as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label>
-    <label class="field"><span>Tags</span><input class="input" bind:value={tags} maxlength="1400" placeholder="person:sam, kind:ops" /></label>
+    <label class="field"><span>Project</span><select class="select" bind:value={projectId} disabled={readOnly}><option value="">{derivedProject ? `Automatic (from Jira: ${derivedProject.name})` : 'No project'}</option>{#each projects as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label>
+    <label class="field"><span>Tags</span><input class="input" bind:value={tags} readonly={readOnly} maxlength="1400" placeholder="person:sam, kind:ops" /></label>
   </div>
   {#if task.jira_tags.length}<p class="field-hint">From Jira: {task.jira_tags.join(', ')}</p>{/if}
-  <label class="field"><span>Notes</span><textarea class="input" bind:value={notes} maxlength="16384" rows="5"></textarea></label>
+  <label class="field"><span>Notes</span><textarea class="input" bind:value={notes} readonly={readOnly} maxlength="16384" rows="5"></textarea></label>
   <fieldset><legend>Links</legend>
     {#each links as link, index (index)}
-      <div class="link-edit"><label class="field"><span>Label</span><input class="input" bind:value={link.label} maxlength="200" /></label><label class="field"><span>URL</span><input class="input" type="url" bind:value={link.url} maxlength="2048" placeholder="https://…" /></label><button class="lnk d" type="button" aria-label="Remove link" onclick={() => removeLink(index)}>Remove</button></div>
+      <div class="link-edit"><label class="field"><span>Label</span><input class="input" bind:value={link.label} readonly={readOnly} maxlength="200" /></label><label class="field"><span>URL</span><input class="input" type="url" bind:value={link.url} readonly={readOnly} maxlength="2048" placeholder="https://…" /></label>{#if !readOnly}<button class="lnk d" type="button" aria-label="Remove link" onclick={() => removeLink(index)}>Remove</button>{/if}</div>
     {/each}
-    {#if links.length < 20}<button type="button" class="lnk" onclick={addLink}>Add link</button>{/if}
+    {#if links.length < 20 && !readOnly}<button type="button" class="lnk" onclick={addLink}>Add link</button>{/if}
   </fieldset>
   {#if tracon}
     <section class="tracon-panel" aria-labelledby="tracon-heading">
@@ -143,11 +147,14 @@
       {#if link}
         <div class="tracon-row"><span class="stage-badge {link.stage}">{stageLabels[link.stage]}</span><code>{link.work_id}</code>{#if link.title}<span>{link.title}</span>{/if}</div>
         <div class="tracon-row">{#if link.change_url}<a class="lnk" href={link.change_url} target="_blank" rel="noopener noreferrer">Open the change</a>{/if}{#if link.synced_at}<span class="note">Seen {new Date(link.synced_at).toLocaleString()}</span>{/if}</div>
-        {#if confirmUnlink}
+        {#if readOnly}<!-- A read copy can't unlink. -->
+        {:else if confirmUnlink}
           <div class="tracon-row"><span class="note">Unlink? The item stays in Tracon as it is.</span><button type="button" class="btn d" disabled={traconBusy} onclick={unlink}>Unlink</button><button type="button" class="lnk" onclick={() => (confirmUnlink = false)}>Keep</button></div>
         {:else}
           <div class="tracon-row"><button type="button" class="lnk" onclick={() => (confirmUnlink = true)}>Unlink</button></div>
         {/if}
+      {:else if readOnly}
+        <p class="note">Not linked to a Tracon item.</p>
       {:else}
         <label class="field"><span>Repository</span><input class="input" bind:value={repo} maxlength="2048" placeholder="git@github.com:org/repo.git" /></label>
         {#if repoProject && !repoProject.repo_remote && repo.trim()}<label class="check-label"><input class="ck" type="checkbox" bind:checked={saveRepo} /> Save as {repoProject.name}'s repository</label>{/if}
@@ -159,5 +166,5 @@
     </section>
   {/if}
   {#if error}<Banner tone="crit" role="alert">{error}{#snippet action()}{#if conflict}<button type="button" class="lnk" onclick={reloadConflict}>Reload latest task</button>{/if}{/snippet}</Banner>{/if}
-  <div class="editor-actions"><button type="button" class="lnk" onclick={onCancel}>Cancel</button><button type="submit" class="btn p" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button></div>
+  <div class="editor-actions"><button type="button" class="lnk" onclick={onCancel}>{readOnly ? 'Close' : 'Cancel'}</button>{#if !readOnly}<button type="submit" class="btn p" disabled={busy}>{busy ? 'Saving…' : 'Save changes'}</button>{/if}</div>
 </form>

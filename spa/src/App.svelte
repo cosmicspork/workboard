@@ -202,7 +202,7 @@
 
 <svelte:head><title>{lanes.find(item => item.id === view)?.label} · Workboard</title></svelte:head>
 {#snippet rows(tasks: Task[], showProject = true)}
-  <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={showProject ? projectName(task) : null} onTag={addTagFilter} onEdit={() => editorTask = task} />{/each}</div>
+  <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={showProject ? projectName(task) : null} onTag={addTagFilter} readOnly={board?.read_only ?? false} onEdit={() => editorTask = task} />{/each}</div>
 {/snippet}
 <div class="app-shell" class:framed>
   <!-- Standalone (workboard serve), the sidebar holds the views and the sync status.
@@ -228,7 +228,7 @@
         </h1>
         <span class="grow"></span>
         <button class="btn" onclick={refreshJira} disabled={refreshBusy || board?.sync.refresh_in_progress || board?.read_only} title={board?.read_only ? 'The node that owns this board refreshes Jira' : undefined}>{refreshBusy || board?.sync.refresh_in_progress ? 'Refreshing…' : 'Refresh Jira'}</button>
-        <button class="btn p" onclick={() => showAdd = !showAdd}>Add task</button>
+        {#if !board?.read_only}<button class="btn p" onclick={() => showAdd = !showAdd}>Add task</button>{/if}
       </header>
       <!-- Framed always, and standalone once the sidebar is gone on a phone. -->
       <div class="views-nav" class:always={framed}>
@@ -240,7 +240,7 @@
       {#if board?.tracon.available && board.tracon.error_code}<Banner tone="crit" role="status" detail={board.tracon.error_message ?? undefined}>Could not refresh the linked Tracon items. The board shows what it saw last.{#snippet action()}<button class="lnk" onclick={refreshTracon}>Try again</button>{/snippet}</Banner>{/if}
       {#if mutationError}<Banner tone="crit" role="alert">{mutationError}{#snippet action()}<button class="lnk" onclick={() => loadBoard()}>Reload board</button>{/snippet}</Banner>{/if}
 
-      {#if showAdd}
+      {#if showAdd && !board?.read_only}
         <form class="card add-panel" onsubmit={saveNew}>
           <div class="panel-title"><h2>New task</h2><button class="lnk" type="button" aria-label="Close new task form" onclick={() => showAdd = false}>Close</button></div>
           <label class="field"><span>Title</span><input class="input" bind:value={addTitle} maxlength="500" required placeholder="What needs doing?" /></label>
@@ -272,6 +272,7 @@
       {:else}
         {#if view === 'projects'}
           <ProjectsPanel
+            readOnly={board?.read_only ?? false}
             projects={projects()}
             counts={openCountsByProject(board?.tasks ?? [])}
             onCreate={(input: ProjectInput) => projectAction(() => api.createProject(input))}
@@ -284,9 +285,10 @@
           <FilterBar bind:filter projects={projects()} tags={tagOptions()} tracon={board?.tracon.available ?? false} label="Search tasks" />
           {#if view === 'inbox'}
             {@const tasks = inboxVisible()}
-            {#if tasks.length}<div class="toolbar bulk-toolbar"><label class="check-label"><input class="ck" type="checkbox" checked={selectedVisible(tasks).length === tasks.length && tasks.length > 0} onchange={() => toggleAll(tasks)} /> Select all visible</label><span class="note">{selectedVisible(tasks).length} selected</span>{#if selectedVisible(tasks).length}<label class="pick"><span>project</span><select class="select" bind:value={assignTarget} aria-label="Project"><option value="">No project</option>{#each projects() as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label><button class="btn" onclick={bulkAssign}>Assign project</button><label class="pick"><span>review</span><input class="input mono" type="date" bind:value={reviewDate} aria-label="Review date" /></label><button class="btn" onclick={() => bulk('next')}>Move to Next</button><button class="btn" onclick={() => bulk('later')}>Move to Later</button><button class="lnk" onclick={() => bulk('done')}>Dismiss to Done</button>{/if}</div>
+            {#if tasks.length && board?.read_only}{@render rows(tasks)}
+            {:else if tasks.length}<div class="toolbar bulk-toolbar"><label class="check-label"><input class="ck" type="checkbox" checked={selectedVisible(tasks).length === tasks.length && tasks.length > 0} onchange={() => toggleAll(tasks)} /> Select all visible</label><span class="note">{selectedVisible(tasks).length} selected</span>{#if selectedVisible(tasks).length}<label class="pick"><span>project</span><select class="select" bind:value={assignTarget} aria-label="Project"><option value="">No project</option>{#each projects() as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label><button class="btn" onclick={bulkAssign}>Assign project</button><label class="pick"><span>review</span><input class="input mono" type="date" bind:value={reviewDate} aria-label="Review date" /></label><button class="btn" onclick={() => bulk('next')}>Move to Next</button><button class="btn" onclick={() => bulk('later')}>Move to Later</button><button class="lnk" onclick={() => bulk('done')}>Dismiss to Done</button>{/if}</div>
               <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} today={board?.local_date ?? ''} projectName={projectName(task)} onTag={addTagFilter} selectable selected={selected.includes(task.id)} onSelect={() => toggleSelected(task.id)} onEdit={() => editorTask = task} />{/each}</div>
-            {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : 'Inbox is clear. New Jira issues and personal tasks will arrive here.'}{#snippet action()}{#if !filterActive()}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
+            {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : 'Inbox is clear. New Jira issues and personal tasks will arrive here.'}{#snippet action()}{#if !filterActive() && !board?.read_only}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
           {:else}
             {@const tasks = shownTasks()}
             {#if tasks.length && grouped.includes(view)}
@@ -297,7 +299,7 @@
                 </section>
               {/each}
             {:else if tasks.length}{@render rows(tasks)}
-            {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : `Nothing in ${lanes.find(item => item.id === view)?.label}. Tasks you move here will stay until you choose another state.`}{#snippet action()}{#if view === 'next' && !filterActive()}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
+            {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : `Nothing in ${lanes.find(item => item.id === view)?.label}. Tasks you move here will stay until you choose another state.`}{#snippet action()}{#if view === 'next' && !filterActive() && !board?.read_only}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
           {/if}
         {/if}
       {/if}
@@ -305,4 +307,4 @@
   </main>
 </div>
 
-{#if editorTask}<div class="dialog-backdrop"><div role="dialog" aria-modal="true" aria-labelledby="editor-title"><TaskEditor task={editorTask} projects={projects()} tracon={board?.tracon.available ?? false} onTracon={() => loadBoard()} onSave={saveEdit} onCancel={() => editorTask = null} onReload={() => reloadConflict(editorTask!.id)} /></div></div>{/if}
+{#if editorTask}<div class="dialog-backdrop"><div role="dialog" aria-modal="true" aria-labelledby="editor-title"><TaskEditor task={editorTask} readOnly={board?.read_only ?? false} projects={projects()} tracon={board?.tracon.available ?? false} onTracon={() => loadBoard()} onSave={saveEdit} onCancel={() => editorTask = null} onReload={() => reloadConflict(editorTask!.id)} /></div></div>{/if}
