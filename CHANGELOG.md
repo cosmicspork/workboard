@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.2](https://github.com/cosmicspork/workboard/compare/v0.10.1...v0.10.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **spa:** update @tracon/ui to 0.80.0 and let Dependabot keep it current ([#53](https://github.com/cosmicspork/workboard/issues/53)) ([734954b](https://github.com/cosmicspork/workboard/commit/734954b0e1fa84c167f001cc36be061761ef4998))
+
 ## [0.10.1](https://github.com/cosmicspork/workboard/compare/v0.10.0...v0.10.1) (2026-12-16)
 
 
