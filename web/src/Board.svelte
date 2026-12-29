@@ -1,0 +1,276 @@
+<script lang="ts">
+  // One space's board. App makes a new one for each space, so nothing loaded,
+  // typed or filtered in one space can appear in another.
+  import { onMount } from 'svelte';
+  import FilterBar from './FilterBar.svelte';
+  import ImportBoard from './ImportBoard.svelte';
+  import ProjectsPanel from './ProjectsPanel.svelte';
+  import TaskEditor from './TaskEditor.svelte';
+  import TaskRow from './TaskRow.svelte';
+  import { client, type Board, type Project, type ProjectFields, type Space, type State, type Task, type UpdateTask } from './lib/api';
+  import { taskHash, viewHash, VIEWS, type Route, type View } from './lib/route';
+  import { Banner, Empty, SectionHeader, SectionNav, Segmented } from '@tracon/ui/svelte';
+  import { filterTasks, groupByProject, inboxTasks, knownTags, laneTasks, localToday, navigationCounts, openCountsByProject, parseTags, reviewDueTasks, todayTasks, type Filter } from './lib/views';
+
+  let { space, spaces, route, onSpace }: {
+    space: Space;
+    spaces: Space[];
+    route: Route;
+    onSpace: (id: string) => void;
+  } = $props();
+  // svelte-ignore state_referenced_locally (a Board is made for one space and never changes it)
+  const api = client(space.id);
+  // svelte-ignore state_referenced_locally
+  const FILTER_KEY = `workboard.filter.${space.id}`;
+  const grouped: View[] = ['next', 'waiting', 'later'];
+  let board = $state<Board | null>(null);
+  let deleted = $state<Project[]>([]);
+  let today = $state(localToday());
+  // An open task lies over the view it was opened from.
+  let returnTo = $state<View>('morning');
+  const view = $derived(route.task ? returnTo : route.view);
+  let loading = $state(true);
+  let loadError = $state('');
+  let filter = $state<Filter>(loadFilter());
+  let selected = $state<string[]>([]);
+  let reviewDate = $state('');
+  let assignTarget = $state('');
+  let editorTask = $state<Task | null>(null);
+  let showAdd = $state(false);
+  let addTitle = $state('');
+  let addAction = $state('');
+  let addNotes = $state('');
+  let addLinkLabel = $state('');
+  let addLinkUrl = $state('');
+  let addProject = $state('');
+  let addTags = $state('');
+  let addError = $state('');
+  let mutationError = $state('');
+  let adding = $state(false);
+
+  function loadFilter(): Filter {
+    const empty: Filter = { query: '', projectId: '', tags: [] };
+    try {
+      const saved = JSON.parse(localStorage.getItem(FILTER_KEY) ?? 'null') as Partial<Filter> | null;
+      if (!saved) return empty;
+      return { query: typeof saved.query === 'string' ? saved.query : '', projectId: typeof saved.projectId === 'string' ? saved.projectId : '', tags: Array.isArray(saved.tags) ? saved.tags.filter(tag => typeof tag === 'string') : [] };
+    } catch { return empty; }
+  }
+  $effect(() => {
+    const snapshot = JSON.stringify(filter);
+    try { localStorage.setItem(FILTER_KEY, snapshot); } catch { /* storage may be unavailable; the filter still works for this visit */ }
+  });
+
+  // A selection is of what is on screen, so it ends with the view.
+  $effect(() => { void view; selected = []; });
+  // The address may name a task: open it once it is there to open.
+  $effect(() => {
+    if (!route.task) editorTask = null;
+    else if (board && editorTask?.id !== route.task) {
+      editorTask = board.tasks.find(task => task.id === route.task) ?? null;
+      if (!editorTask) mutationError = `This task is not in ${space.label}.`;
+    }
+  });
+  function openTask(task: Task) { returnTo = view; location.hash = taskHash(space.id, task.id); }
+  function closeTask() { location.hash = viewHash(space.id, returnTo); }
+  async function loadBoard(showSpinner = false) {
+    if (showSpinner) loading = true;
+    try {
+      [board, deleted] = await Promise.all([api.board(), api.deletedProjects()]);
+      today = localToday();
+      loadError = '';
+    } catch (error) {
+      loadError = error instanceof Error ? error.message : 'Could not load the board.';
+    } finally { loading = false; }
+  }
+  function counts() {
+    const base = board ? navigationCounts(board) : { inbox: 0, next: 0, waiting: 0, later: 0, done: 0 };
+    return { ...base, morning: 0, projects: board?.projects.length ?? 0 };
+  }
+  function projects(): Project[] { return board?.projects ?? []; }
+  function projectName(task: Task) { return projects().find(project => project.id === task.project_id)?.name ?? null; }
+  function filterActive() { return Boolean(filter.query || filter.projectId || filter.tags.length); }
+  function addTagFilter(tag: string) { if (!filter.tags.includes(tag)) filter.tags = [...filter.tags, tag]; }
+  async function reloadConflict(id: string) {
+    await loadBoard();
+    return board?.tasks.find(task => task.id === id);
+  }
+  function filtered(tasks: Task[]) { return filterTasks(tasks, filter); }
+  function toggleSelected(id: string) { selected = selected.includes(id) ? selected.filter(item => item !== id) : [...selected, id]; }
+  function toggleAll(items: Task[]) { selected = selected.length === items.length ? [] : items.map(task => task.id); }
+  function selectedVisible(items: Task[]) { return items.filter(task => selected.includes(task.id)); }
+  async function mutate<T>(operation: () => Promise<T>) {
+    mutationError = '';
+    const result = await operation();
+    await loadBoard();
+    return result;
+  }
+  async function saveEdit(input: UpdateTask) {
+    if (!editorTask) return;
+    await mutate(() => api.update(input));
+    closeTask();
+  }
+  async function saveNew(event: SubmitEvent) {
+    event.preventDefault();
+    addError = '';
+    adding = true;
+    const links = addLinkUrl.trim() ? [{ url: addLinkUrl.trim(), label: addLinkLabel.trim() || null }] : [];
+    const input = { title: addTitle, next_action: addAction, notes: addNotes, links, project_id: addProject || null, tags: parseTags(addTags) };
+    try {
+      await mutate(() => api.create(input));
+      addTitle = ''; addAction = ''; addNotes = ''; addLinkLabel = ''; addLinkUrl = ''; addProject = ''; addTags = '';
+      showAdd = false;
+    } catch (error) {
+      addError = error instanceof Error ? error.message : 'Could not create task.';
+    } finally { adding = false; }
+  }
+  async function bulk(state: 'next' | 'later' | 'done') {
+    if (!board) return;
+    const visibleItems = selectedVisible(inboxVisible());
+    if (!visibleItems.length) return;
+    mutationError = '';
+    try {
+      await mutate(() => api.triage(visibleItems.map(({ id, version }) => ({ id, version })), state, state === 'later' ? (reviewDate || null) : null));
+      selected = []; reviewDate = '';
+    } catch (error) { mutationError = error instanceof Error ? error.message : 'Bulk update failed.'; }
+  }
+  async function bulkAssign() {
+    const visibleItems = selectedVisible(inboxVisible());
+    if (!visibleItems.length) return;
+    mutationError = '';
+    try {
+      await mutate(() => api.assignProject(visibleItems.map(task => ({ id: task.id, version: task.version })), assignTarget || null));
+      selected = [];
+    } catch (error) { mutationError = error instanceof Error ? error.message : 'Could not assign the project.'; }
+  }
+  async function projectAction<T>(action: () => Promise<T>): Promise<T> {
+    return mutate(action);
+  }
+  function shownTasks(): Task[] {
+    if (!board) return [];
+    return filtered(laneTasks(board.tasks, view as State));
+  }
+  function morningToday() { return board ? filtered(todayTasks(board.tasks)) : []; }
+  function morningDue() { return board ? filtered(reviewDueTasks(board.tasks, today)) : []; }
+  function inboxVisible() { return board ? filtered(inboxTasks(board.tasks)) : []; }
+  function tagOptions() { return board ? knownTags(board.tasks) : []; }
+  function relativeDay(date: string) { return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
+  function dayLabel(date: string) { return new Date(`${date}T12:00:00`).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' }); }
+
+  onMount(() => {
+    void loadBoard(true);
+    const refreshOnFocus = () => { if (document.visibilityState === 'visible') void loadBoard(); };
+    window.addEventListener('focus', refreshOnFocus);
+    document.addEventListener('visibilitychange', refreshOnFocus);
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void loadBoard(); }, 60_000);
+    return () => {
+      window.removeEventListener('focus', refreshOnFocus);
+      document.removeEventListener('visibilitychange', refreshOnFocus);
+      window.clearInterval(timer);
+    };
+  });
+</script>
+
+<svelte:head><title>{VIEWS.find(item => item.id === view)?.label} · {space.label} · Workboard</title></svelte:head>
+{#snippet switcher()}
+  {#if spaces.length > 1}<Segmented options={spaces.map(item => ({ value: item.id, label: item.label }))} value={space.id} label="Space" onchange={onSpace} />{/if}
+{/snippet}
+{#snippet rows(tasks: Task[], showProject = true, stateChip: 'state' | 'today' | 'none' = 'none')}
+  <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} {stateChip} {today} projectName={showProject ? projectName(task) : null} onTag={addTagFilter} onEdit={() => openTask(task)} />{/each}</div>
+{/snippet}
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="spaces">{@render switcher()}</div>
+    <nav aria-label="Workboard views">
+      {#each VIEWS as lane (lane.id)}
+        <a href={viewHash(space.id, lane.id)} class:active={view === lane.id} aria-current={view === lane.id ? 'page' : undefined}>
+          <span>{lane.label}</span>{#if lane.id !== 'morning'}<span class="nav-count" class:waiting={lane.id === 'inbox' && counts().inbox > 0}>{counts()[lane.id]}</span>{/if}
+        </a>
+      {/each}
+    </nav>
+  </aside>
+
+  <main class="main-content">
+    <div class="content-wrap">
+      <div class="phone-spaces">{@render switcher()}</div>
+      <header class="phead">
+        <h1 class="h4"><span class="space-name">{space.label}</span>{VIEWS.find(item => item.id === view)?.label}
+          <b><span>{dayLabel(today)}</span></b>
+        </h1>
+        <span class="grow"></span>
+        <button class="btn p" onclick={() => showAdd = !showAdd}>Add task</button>
+      </header>
+      <!-- On a phone, in place of the sidebar. -->
+      <div class="views-nav">
+        <SectionNav label="Workboard views" sections={VIEWS.map(lane => ({ value: lane.id, label: lane.label, count: lane.id === 'morning' ? undefined : counts()[lane.id], wait: lane.id === 'inbox' && counts().inbox > 0 }))} value={view} onchange={(next) => (location.hash = viewHash(space.id, next as View))} />
+      </div>
+      {#if loadError}<Banner tone="crit" role="alert" detail={loadError}>Could not load the board{#snippet action()}<button class="lnk" onclick={() => loadBoard(true)}>Try again</button>{/snippet}</Banner>{/if}
+      {#if mutationError}<Banner tone="crit" role="alert">{mutationError}{#snippet action()}<button class="lnk" onclick={() => loadBoard()}>Reload board</button>{/snippet}</Banner>{/if}
+
+      {#if showAdd}
+        <form class="card add-panel" onsubmit={saveNew}>
+          <div class="panel-title"><h2>New task</h2><button class="lnk" type="button" aria-label="Close new task form" onclick={() => showAdd = false}>Close</button></div>
+          <label class="field"><span>Title</span><input class="input" bind:value={addTitle} maxlength="500" required placeholder="What needs doing?" /></label>
+          <div class="form-grid"><label class="field"><span>Next action</span><input class="input" bind:value={addAction} maxlength="16384" placeholder="First concrete step (optional)" /></label><label class="field"><span>Link</span><input class="input" bind:value={addLinkUrl} type="url" maxlength="2048" placeholder="https://…" /></label></div>
+          {#if addLinkUrl}<label class="field"><span>Link label</span><input class="input" bind:value={addLinkLabel} maxlength="200" placeholder="Optional display label" /></label>{/if}
+          <div class="form-grid"><label class="field"><span>Project</span><select class="select" bind:value={addProject}><option value="">No project</option>{#each projects() as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label><label class="field"><span>Tags</span><input class="input" bind:value={addTags} maxlength="1400" placeholder="person:sam, kind:ops" /></label></div>
+          <label class="field"><span>Notes</span><textarea class="input" bind:value={addNotes} maxlength="16384" rows="3"></textarea></label>
+          {#if addError}<Banner tone="crit" role="alert">{addError}</Banner>{/if}
+          <div class="editor-actions"><button class="lnk" type="button" onclick={() => showAdd = false}>Cancel</button><button class="btn p" type="submit" disabled={adding}>{adding ? 'Adding…' : 'Add to Inbox'}</button></div>
+        </form>
+      {/if}
+
+      {#if loading && !board}<Empty loading>Loading your board…</Empty>
+      {:else if view === 'morning'}
+        <FilterBar bind:filter projects={projects()} tags={tagOptions()} label="Search morning tasks" />
+        <section class="morning-section">
+          <SectionHeader variant="pill" detail={morningToday().length}>today{#snippet aside()}<a class="lnk" href={viewHash(space.id, 'next')}>Manage Next</a>{/snippet}</SectionHeader>
+          {#if morningToday().length}{@render rows(morningToday(), true, 'none')}
+          {:else}<Empty>Nothing picked for Today.</Empty>{/if}
+        </section>
+        <section class="morning-section">
+          <SectionHeader variant="pill" detail={morningDue().length}>review due</SectionHeader>
+          {#if morningDue().length}{@render rows(morningDue(), true, 'state')}
+          {:else}<Empty>Nothing needs review today.</Empty>{/if}
+        </section>
+        <section class="morning-section">
+          <SectionHeader variant="pill" detail={counts().inbox}>inbox{#snippet aside()}<a class="lnk" href={viewHash(space.id, 'inbox')}>Review inbox</a>{/snippet}</SectionHeader>
+        </section>
+      {:else}
+        {#if view === 'projects'}
+          <ProjectsPanel
+            projects={projects()}
+            {deleted}
+            counts={openCountsByProject(board?.tasks ?? [])}
+            onCreate={(input: ProjectFields) => projectAction(() => api.createProject(input))}
+            onUpdate={(project: Project, input: ProjectFields) => projectAction(() => api.updateProject(project, input))}
+            onMove={(ids: string[]) => projectAction(() => api.orderProjects(ids))}
+            onDelete={(project: Project) => projectAction(() => api.deleteProject(project))}
+            onRestore={(project: Project) => projectAction(() => api.restoreProject(project))} />
+          {#if board && !board.tasks.length && !board.projects.length && !deleted.length}<ImportBoard label={space.label} onImport={(text) => mutate(() => api.importBoard(text))} />{/if}
+        {:else}
+          <FilterBar bind:filter projects={projects()} tags={tagOptions()} label="Search tasks" />
+          {#if view === 'inbox'}
+            {@const tasks = inboxVisible()}
+            {#if tasks.length}<div class="toolbar bulk-toolbar"><label class="check-label"><input class="ck" type="checkbox" checked={selectedVisible(tasks).length === tasks.length && tasks.length > 0} onchange={() => toggleAll(tasks)} /> Select all visible</label>{#if selectedVisible(tasks).length}<span class="note">{selectedVisible(tasks).length} selected</span>{/if}{#if selectedVisible(tasks).length}<label class="pick"><span>project</span><select class="select" bind:value={assignTarget} aria-label="Project"><option value="">No project</option>{#each projects() as project (project.id)}<option value={project.id}>{project.name}</option>{/each}</select></label><button class="btn" onclick={bulkAssign}>Assign project</button><label class="pick"><span>review</span><input class="input mono" type="date" bind:value={reviewDate} aria-label="Review date" /></label><button class="btn" onclick={() => bulk('next')}>Move to Next</button><button class="btn" onclick={() => bulk('later')}>Move to Later</button><button class="lnk" onclick={() => bulk('done')}>Dismiss to Done</button>{/if}</div>
+              <div class="task-list">{#each tasks as task (task.id)}<TaskRow {task} {today} projectName={projectName(task)} onTag={addTagFilter} stateChip="none" selectable selected={selected.includes(task.id)} onSelect={() => toggleSelected(task.id)} onEdit={() => openTask(task)} />{/each}</div>
+            {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : 'Inbox is clear.'}{#snippet action()}{#if !filterActive()}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
+          {:else}
+            {@const tasks = shownTasks()}
+            {#if tasks.length && grouped.includes(view)}
+              {#each groupByProject(tasks, projects()) as group (group.project?.id ?? 'none')}
+                <section class="project-group">
+                  <SectionHeader variant="pill" detail={group.tasks.length} hint={group.project?.target_on ? `target ${relativeDay(group.project.target_on)}` : ''}>{group.project?.name ?? 'No project'}</SectionHeader>
+                  {@render rows(group.tasks, false, view === 'next' ? 'today' : 'none')}
+                </section>
+              {/each}
+            {:else if tasks.length}{@render rows(tasks, true, view === 'next' ? 'today' : 'none')}
+            {:else}<Empty>{filterActive() ? 'No matching tasks. Try changing your search, project, or tag filter.' : `Nothing in ${VIEWS.find(item => item.id === view)?.label}.`}{#snippet action()}{#if view === 'next' && !filterActive()}<button class="lnk" onclick={() => showAdd = true}>Add a task</button>{/if}{/snippet}</Empty>{/if}
+          {/if}
+        {/if}
+      {/if}
+    </div>
+  </main>
+</div>
+
+{#if editorTask}<div class="dialog-backdrop"><div role="dialog" aria-modal="true" aria-labelledby="editor-title"><TaskEditor task={editorTask} projects={projects()} tracon={space.tracon} address={location.origin + location.pathname + taskHash(space.id, editorTask.id)} onSave={saveEdit} onCancel={closeTask} onReload={() => reloadConflict(editorTask!.id)} /></div></div>{/if}

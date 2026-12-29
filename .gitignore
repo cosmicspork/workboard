@@ -2,3 +2,5 @@
 /spa/node_modules/
 /spa/dist/
 .DS_Store
+/web/node_modules/
+/web/dist/

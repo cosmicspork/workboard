@@ -14,8 +14,10 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OpenFlags};
+use serde_json::{Value, json};
 
 use crate::config::PluginConfig;
+use crate::model::Board;
 use crate::store::{self, DATABASE, SCHEMA};
 
 /// What a write answers on a read copy.
@@ -146,6 +148,86 @@ pub fn export(data: &Path, out: &Path) -> Result<u32> {
         );
     }
     Ok(schema)
+}
+
+/// The board in `data` as the JSON Workboard's Worker imports
+/// (`Store.importBoard` in `worker/src/store.ts`). The Worker knows nothing of
+/// Jira, so what a task drew from its issue is written into the task: its
+/// title, the project its key matched, and a link to the ticket. The change of
+/// a linked Tracon item becomes a link too. Nothing in `data` changes, and
+/// `serve` may keep running.
+pub fn export_board(data: &Path) -> Result<Value> {
+    if !data.join(DATABASE).is_file() {
+        bail!("no {DATABASE} in {}", data.display());
+    }
+    let copy = std::env::temp_dir().join(format!("workboard-export-{}", uuid::Uuid::new_v4()));
+    let mut private = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+    private
+        .create(&copy)
+        .with_context(|| format!("creating {}", copy.display()))?;
+    let board = read_copy(data, &copy);
+    // Removed whatever came of it: it is a copy of the whole board.
+    let removed = std::fs::remove_dir_all(&copy);
+    let board = board?;
+    removed.with_context(|| format!("removing the copy in {}", copy.display()))?;
+
+    let mut tasks = Vec::with_capacity(board.tasks.len());
+    for task in board.tasks {
+        let mut links: Vec<Value> = Vec::new();
+        let mut add = |url: &str, label: Option<&str>| {
+            if !links.iter().any(|l| l["url"] == url) {
+                links.push(json!({ "url": url, "label": label }));
+            }
+        };
+        if let Some(jira) = &task.jira {
+            let url = jira.url.as_deref().with_context(|| {
+                format!(
+                    "the board has Jira issues but no Jira site to link them to; add jira_site to {}",
+                    data.join("plugin.toml").display()
+                )
+            })?;
+            add(url, Some(&jira.key));
+        }
+        for link in &task.links {
+            add(&link.url, Some(&link.label));
+        }
+        if let Some(url) = task
+            .tracon
+            .as_ref()
+            .and_then(|t| t.snapshot.change_url.as_deref())
+        {
+            add(url, None);
+        }
+        tasks.push(json!({
+            "id": task.id, "title": task.title, "next_action": task.next_action,
+            "notes": task.notes, "state": task.state, "today": task.today,
+            "waiting_for": task.waiting_for, "review_on": task.review_on, "links": links,
+            "tags": task.tags, "project_id": task.effective_project_id, "version": task.version,
+            "created_at": task.created_at, "updated_at": task.updated_at,
+        }));
+    }
+    let projects: Vec<Value> = board
+        .projects
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id, "name": p.name, "position": p.position, "target_on": p.target_on,
+                "repo_remote": p.repo_remote, "version": p.version, "created_at": p.created_at,
+                "updated_at": p.updated_at,
+            })
+        })
+        .collect();
+    Ok(json!({ "format": "workboard-board-1", "projects": projects, "tasks": tasks }))
+}
+
+/// The board in `data`, read from a copy of it in `copy`.
+fn read_copy(data: &Path, copy: &Path) -> Result<Board> {
+    export(data, copy)?;
+    let config = PluginConfig::load(&copy.join("plugin.toml"))?;
+    let store = store::Store::open_read_only(copy, config.jira_site.as_ref())?;
+    store.board(chrono::Local::now().date_naive().to_string(), false)
 }
 
 fn user_version(connection: &Connection) -> Result<u32> {

@@ -1,0 +1,96 @@
+{
+  "format": "workboard-board-1",
+  "projects": [
+    {
+      "created_at": "2026-12-29T11:37:11.137Z",
+      "id": "8d58faec-84f2-4823-b3fe-9e0385d69094",
+      "name": "Epic work",
+      "position": 1,
+      "repo_remote": null,
+      "target_on": "2027-03-01",
+      "updated_at": "2026-12-29T11:37:11.137Z",
+      "version": 1
+    },
+    {
+      "created_at": "2026-12-29T11:37:11.137Z",
+      "id": "9f731421-cd8e-4c52-8a0d-b69c85758b9b",
+      "name": "Other",
+      "position": 2,
+      "repo_remote": "git@github.com:org/repo.git",
+      "target_on": "2027-03-01",
+      "updated_at": "2026-12-29T11:37:11.137Z",
+      "version": 2
+    }
+  ],
+  "tasks": [
+    {
+      "created_at": "2026-12-01T09:00:00.000Z",
+      "id": "0aa20a86-7638-47b4-9555-4d3caf15e1db",
+      "links": [
+        {
+          "label": "ABC-2",
+          "url": "https://example.atlassian.net/browse/ABC-2"
+        }
+      ],
+      "next_action": "",
+      "notes": "",
+      "project_id": "8d58faec-84f2-4823-b3fe-9e0385d69094",
+      "review_on": null,
+      "state": "inbox",
+      "tags": [],
+      "title": "From the epic",
+      "today": false,
+      "updated_at": "2026-12-01T09:00:00.000Z",
+      "version": 1,
+      "waiting_for": null
+    },
+    {
+      "created_at": "2026-12-01T09:00:00.000Z",
+      "id": "88a28ff1-e766-4d7c-a36d-50ae02fad7d7",
+      "links": [
+        {
+          "label": "XYZ-7",
+          "url": "https://example.atlassian.net/browse/XYZ-7"
+        },
+        {
+          "label": "Design",
+          "url": "https://docs.example.com/design"
+        }
+      ],
+      "next_action": "Ask Sam",
+      "notes": "Some *notes* ✓",
+      "project_id": "9f731421-cd8e-4c52-8a0d-b69c85758b9b",
+      "review_on": "2026-12-24",
+      "state": "waiting",
+      "tags": [
+        "person:sam"
+      ],
+      "title": "My own title",
+      "today": false,
+      "updated_at": "2026-12-29T11:37:11.138Z",
+      "version": 2,
+      "waiting_for": "Sam"
+    },
+    {
+      "created_at": "2026-12-29T11:37:11.139Z",
+      "id": "9794600d-ce49-4031-9fd6-06b9b8afee84",
+      "links": [
+        {
+          "label": null,
+          "url": "https://github.com/org/repo/pull/5"
+        }
+      ],
+      "next_action": "",
+      "notes": "",
+      "project_id": "8d58faec-84f2-4823-b3fe-9e0385d69094",
+      "review_on": null,
+      "state": "inbox",
+      "tags": [],
+      "title": "Not in Jira",
+      "today": false,
+      "updated_at": "2026-12-29T11:37:11.139Z",
+      "version": 1,
+      "waiting_for": null
+    }
+  ]
+}
