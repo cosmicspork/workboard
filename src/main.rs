@@ -82,8 +82,12 @@ enum Command {
         #[arg(long)]
         data: PathBuf,
         /// An empty directory to write the copy into.
-        #[arg(long)]
-        out: PathBuf,
+        #[arg(long, required_unless_present = "json")]
+        out: Option<PathBuf>,
+        /// Print the board as JSON instead, for Workboard's Worker to import.
+        /// Jira issues become plain tasks that link to their ticket.
+        #[arg(long, conflicts_with = "out")]
+        json: bool,
     },
     /// Review the writes `workboard mcp` proposed. With no action, list them.
     Review {
@@ -123,7 +127,11 @@ async fn main() -> Result<()> {
     }
     // Tracon runs this with an empty environment (no HOME) in the data
     // directory, and reads only the last line of what it prints.
-    if let Command::Export { data, out } = &cli.command {
+    if let Command::Export { data, out, .. } = &cli.command {
+        let Some(out) = out else {
+            println!("{}", workboard::replica::export_board(data)?);
+            return Ok(());
+        };
         let schema = workboard::replica::export(data, out)?;
         println!("{}", json!({ "schema": schema }));
         return Ok(());

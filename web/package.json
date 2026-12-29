@@ -1,0 +1,26 @@
+{
+  "name": "workboard-web",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "icons": "bun scripts/generate-icons.ts",
+    "build": "bun run icons && vite build",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "test": "bun test --conditions browser"
+  },
+  "devDependencies": {
+    "@happy-dom/global-registrator": "20",
+    "@resvg/resvg-js": "2.6.2",
+    "@sveltejs/vite-plugin-svelte": "7.3.0",
+    "@types/bun": "^1.4.2",
+    "svelte": "5.56.10",
+    "svelte-check": "^4.2.2",
+    "typescript": "~6.0.2",
+    "vite": "8.2.2"
+  },
+  "dependencies": {
+    "@tracon/ui": "npm:@cosmicspork/tracon-ui@>=0.72.0 <1.0.0"
+  }
+}

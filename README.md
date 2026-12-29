@@ -140,6 +140,37 @@ The agent hears the decision with `proposal_status`. `workboard op` lists the op
 
 Refresh pages through jira-review's `search` (`page: true`, following `next_cursor`): through the node under Tracon, or a `jira-review mcp` child standalone (see above). The Jira site and account jira-review reports are bound at the first successful refresh. A changed identity, a missing jira-review, a refusal by Tracon's policy, a missing credential, a timeout, or a malformed response leaves prior snapshots and decisions intact and displays a recovery message. Configure the Jira credential in jira-review or Tracon, not here. No background Jira polling occurs.
 
+## On Cloudflare
+
+`worker/` is Workboard as a Cloudflare Worker over D1, on one host behind Cloudflare Access, with its page in `web/`. It will replace the plugin; until your board has moved, the plugin is the real one.
+
+It knows nothing of Jira. A task is Workboard's own and carries any number of links, to a ticket, a pull request, a document. Links are never fetched: a Jira, GitHub or Tracon URL gets a short name read from its shape (`ABC-123`, `hora#45`), and pasting such a URL into the search finds its task.
+
+**Spaces** are separate boards, set in `SPACES` in `worker/wrangler.jsonc`. Each has its own projects, tasks and tags, and nothing refers to or moves to another.
+
+- **You** see every space and switch between them; the page always names the one you are in, and no view combines them.
+- **An agent** gets the spaces that list its Access service token under `agents`, at `/mcp/<space>`, or at `/mcp` when it has only one. A token listed nowhere is refused, and no tool takes a space as input.
+
+All spaces are in one database in one Cloudflare account. To keep a board in another account, deploy the Worker there too.
+
+The tools keep the plugin's names, without the Jira and Tracon ones; `project_update` also sets the repository, in place of `project_set_repo`. `board` also takes a `query`, and `project_restore` undoes `project_delete`. An agent's writes apply at once, so put them under `ask` where it reaches them. "Start in Tracon" on a task is a link that fills in a new session's form (it needs Tracon's `app-links` Labs setting) and starts nothing.
+
+To set it up:
+
+1. `bunx wrangler d1 create workboard` in `worker/`, and put the ID in `worker/wrangler.jsonc`.
+2. Create an Access application for the host in `wrangler.jsonc`, with an Allow policy that names only you and a Service Auth policy for each agent's service token. Put its audience tag in `ACCESS_AUD` (every request is refused while that is empty), and each token's client ID under the spaces it may use.
+3. Add the repository secrets `CLOUDFLARE_API_TOKEN` (Workers and D1 edit) and `CLOUDFLARE_ACCOUNT_ID`, and run the `deploy` workflow.
+
+In Tracon, a space is an `[[mcp_server]]` whose `headers` send the service token as `CF-Access-Client-Id` and `CF-Access-Client-Secret`.
+
+### Moving a board there
+
+1. Where the board is, run `workboard export --data <data dir> --json > board.json`. It is safe while Workboard runs, and changes nothing.
+2. On the new page, choose the space, open Projects and pick that file. It goes only into an empty space, whole or not at all.
+3. Compare the boards before you stop using the old one. What is added there after the export is not carried over.
+
+A task from Jira becomes a plain task with the title it showed, linked to its ticket, in the project it was shown under. Its status, priority, Jira labels and assignee are not kept, nor are projects' Jira keys. A linked Tracon item's pull request is kept as a link.
+
 ## License
 
 [MIT](LICENSE)
@@ -159,3 +190,5 @@ The Jira tests drive a Python stand-in for `jira-review mcp` (`tests/support/fak
 The API is single-user and local-only: JSON under `/api`, one route per operation in `src/ops.rs` (add an operation there, not a route in `src/http.rs`), optimistic task versions for edits, `GET /api/tasks/{id}` to read one task by the Workboard ID shown in its editor, 64 KiB request cap, same-origin mutation protection (in plugin mode, the node's signed caller context instead), and no login or CORS surface. The SPA uses only relative URLs, since Tracon serves it under a path prefix. Frontend list selection, grouping, and filtering live in `spa/src/lib/views.ts`; transactional persistence, project resolution, and snapshot reconciliation live in `src/store.rs`.
 
 Releases are cut with [release-please](https://github.com/googleapis/release-please). Each merge to `main` updates a release PR that bumps the version in `Cargo.toml`, `Cargo.lock`, `tracon-plugin.toml` and `spa/package.json` together and writes `CHANGELOG.md` from the conventional-commit PR titles (`feat` bumps the minor version, `fix` the patch, and before 1.0 a breaking change bumps the minor). Merging the release PR tags `v<version>`, creates the GitHub release, and the release workflow attaches `workboard-<version>-<target>.tar.gz` for each target (holding `tracon-plugin.toml`, `bin/workboard` and `ui/`) with `checksums.txt` and build provenance attestations.
+
+`worker/` and `web/` have their own checks: `bun install`, then `bun run typecheck` and `bun run test` in `worker/`, and `bun run check`, `bun run test` and `bun run build` in `web/`. `bun run dev` in `worker/` serves the built page on localhost with a stand-in for Access. `worker/test/fixtures/board.json` is what the export prints for the board `tests/export_board.rs` makes; `WORKBOARD_WRITE_FIXTURE=<path>` rewrites it.
