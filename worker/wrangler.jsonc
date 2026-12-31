@@ -15,14 +15,14 @@
     "ACCESS_TEAM_DOMAIN": "0x69xyz.cloudflareaccess.com",
     // The Access application's audience tag. While it is empty every request
     // is refused.
-    "ACCESS_AUD": "",
+    "ACCESS_AUD": "145de27beca02d5c8b327266d5bc8c37351bfc9a628b33d72e1cc65a73225bb3",
     // The spaces, in the order the page shows them. Each is a board of its
     // own. "agents" lists the Access service tokens that may use it, by client
     // id (not a secret), with the name to record: {"<client id>.access": "tracon"}.
     // A token listed nowhere is refused. Don't rename a space's key once it
     // holds tasks: its rows carry it.
     "SPACES": {
-      "personal": { "label": "Personal", "tracon": "https://tracon-node.0x69.xyz", "agents": {} },
+      "personal": { "label": "Personal", "tracon": "https://tracon-node.0x69.xyz", "agents": { "931e1d5a350a4afd1e5ff235aad35826.access": "tracon" } },
       "work": { "label": "Work", "tracon": "http://127.0.0.1:7420", "agents": {} }
     }
   },
@@ -32,7 +32,7 @@
       "binding": "DB",
       "database_name": "workboard",
       // From `wrangler d1 create workboard`. Until it is set, a deploy fails.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "0452bf60-8677-48fe-9b6e-f42799410be5",
       "migrations_dir": "migrations"
     }
   ],
