@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/cosmicspork/workboard/compare/v0.10.2...v0.11.0) (2026-12-31)
+
+
+### Features
+
+* run Workboard as a Cloudflare Worker with separate spaces ([#56](https://github.com/cosmicspork/workboard/issues/56)) ([8808369](https://github.com/cosmicspork/workboard/commit/880836980d01e95c3db04ba1cd5f2402d21b29ca))
+
 ## [0.10.2](https://github.com/cosmicspork/workboard/compare/v0.10.1...v0.10.2) (2026-12-17)
 
 
